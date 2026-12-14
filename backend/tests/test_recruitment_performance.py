@@ -540,6 +540,45 @@ def test_hr_can_load_period_options(client, auth_headers, test_position):
     assert response.json()["default_period"] in response.json()["periods"]
 
 
+def test_performance_preserves_existing_slots_above_current_headcount(
+    client, db, test_position, admin_auth_headers, auth_headers,
+):
+    # A legacy reopen left two hires and one vacant slot under a headcount of one.
+    test_position.headcount = 3
+    slots = sync_position_slots(db, test_position)
+    for slot in slots[:2]:
+        slot.status = "completed"
+        slot.completed_at = datetime.now(timezone.utc)
+    test_position.headcount = 1
+    db.commit()
+
+    for endpoint, headers in [("overview", admin_auth_headers), ("me", auth_headers)]:
+        response = client.get(f"/api/recruitment-performance/{endpoint}", headers=headers)
+        assert response.status_code == 200
+        positions = response.json()["people"][0]["positions"]
+        assert len(positions) == 1
+        assert positions[0]["onboarded_count"] == 2
+        assert [s["status"] for s in positions[0]["slots"]] == ["completed", "completed", "active"]
+
+    ranking = client.get("/api/recruitment-performance/leaderboard", headers=auth_headers)
+    assert ranking.status_code == 200
+    assert ranking.json()["entries"][0]["is_current_user"]
+
+
+def test_headcount_update_cannot_remove_filled_slots(client, db, test_position, admin_auth_headers):
+    for slot in sync_position_slots(db, test_position):
+        slot.status = "completed"
+        slot.completed_at = datetime.now(timezone.utc)
+    db.commit()
+
+    response = client.put(
+        f"/api/positions/{test_position.id}", json={"headcount": 1}, headers=admin_auth_headers,
+    )
+    assert response.status_code == 409
+    db.refresh(test_position)
+    assert test_position.headcount == 2
+
+
 def test_new_hc_slots_use_their_actual_assignment_time(db, test_position):
     position_created_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
     initial_slots = sync_position_slots(db, test_position, assigned_at=position_created_at)

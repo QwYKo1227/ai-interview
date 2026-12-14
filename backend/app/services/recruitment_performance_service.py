@@ -254,7 +254,13 @@ def position_reopen_events(db: Session, position: Position) -> list[PositionEven
         if _is_reopen_event(event) and _starts_new_recruitment_cycle(event)]
 
 
-def sync_position_slots(db: Session, position: Position, *, assigned_at: Optional[datetime] = None) -> list[RecruitmentHcSlot]:
+def sync_position_slots(
+    db: Session,
+    position: Position,
+    *,
+    assigned_at: Optional[datetime] = None,
+    add_only: bool = False,
+) -> list[RecruitmentHcSlot]:
     slots = (
         db.query(RecruitmentHcSlot)
         .filter(RecruitmentHcSlot.position_id == position.id)
@@ -285,7 +291,7 @@ def sync_position_slots(db: Session, position: Position, *, assigned_at: Optiona
             db.add(slot)
             slots.append(slot)
         db.flush()
-    elif len(active) > desired:
+    elif not add_only and len(active) > desired:
         cancellable = [slot for slot in reversed(active) if slot.completed_at is None]
         if len(cancellable) < len(active) - desired:
             raise HTTPException(status_code=409, detail="已入职HC不能通过减少Headcount删除")
@@ -1284,7 +1290,9 @@ def calculate_overview(db: Session, period: str, *, user: Optional[User] = None,
 
     positions = db.query(Position).filter(Position.deleted_at.is_(None)).all()
     for position in positions:
-        sync_position_slots(db, position, assigned_at=now)
+        # Legacy reopens can leave more HC records than today's headcount.
+        # Scoring may fill gaps, but only a headcount edit should remove slots.
+        sync_position_slots(db, position, assigned_at=now, add_only=True)
     db.flush()
     allocations = _candidate_allocations(db, positions, config.result_coefficients)
     person_positions = defaultdict(list)

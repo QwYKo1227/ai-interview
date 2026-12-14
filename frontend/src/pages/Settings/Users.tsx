@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Table, Button, Space, message, Tag, Modal, Form, Input, Select, Typography, Popconfirm, Tooltip } from 'antd';
-import { PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined, StopOutlined, CheckCircleOutlined, LockOutlined } from '@ant-design/icons';
+import { UndoOutlined, PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined, StopOutlined, CheckCircleOutlined, LockOutlined } from '@ant-design/icons';
 import request from '../../utils/request';
 import { useAuth } from '../../contexts/AuthContext';
 import { PAGE_SIZE_OPTIONS, useListPageState, useListScrollRestoration } from '../../hooks/useListPageState';
@@ -26,7 +26,18 @@ const isFormValidationError = (error: unknown) => (
   Array.isArray((error as { errorFields?: unknown })?.errorFields)
 );
 
+const getRoleTag = (role: string) => {
+  const roleConfig: Record<string, { color: string; label: string }> = {
+    admin: { color: 'red', label: '管理员' },
+    hr: { color: 'blue', label: 'HR' },
+    interviewer: { color: 'green', label: '面试官' },
+  };
+  const config = roleConfig[role] || { color: 'default', label: role };
+  return <Tag color={config.color}>{config.label}</Tag>;
+};
+
 const UsersList: React.FC = () => {
+  const [showRecycleBin, setShowRecycleBin] = useState(false);
   const { page, pageSize, setPagination } = useListPageState();
   useListScrollRestoration();
   const { user: currentUser } = useAuth();
@@ -118,7 +129,7 @@ const UsersList: React.FC = () => {
   const handleDelete = async (userId: string) => {
     try {
       await request.delete(`/auth/users/${userId}`);
-      message.success('用户已删除');
+      message.success('已移入用户回收站');
       fetchUsers();
     } catch (error: unknown) {
       message.error(getErrorMessage(error, '删除失败'));
@@ -151,31 +162,25 @@ const UsersList: React.FC = () => {
     }
     Modal.confirm({
       title: '确认批量删除',
-      content: `确定要删除选中的 ${selectedRowKeys.length} 个用户吗？`,
+      content: `确定要删除选中的 ${selectedRowKeys.length} 个用户吗？账号将移入回收站，历史招聘记录将保留。`,
       okText: '确认',
       cancelText: '取消',
       okType: 'danger',
       onOk: async () => {
-        try {
-          await Promise.all(selectedRowKeys.map(id => request.delete(`/auth/users/${id}`)));
+        const results = await Promise.allSettled(
+          selectedRowKeys.map(id => request.delete(`/auth/users/${id}`)),
+        );
+        const failed = selectedRowKeys.filter((_, index) => results[index].status === 'rejected');
+        const firstError = results.find(result => result.status === 'rejected');
+        if (firstError?.status === 'rejected') {
+          message.error(`${failed.length} 个用户删除失败，${getErrorMessage(firstError.reason, '请重试')}`);
+        } else {
           message.success(`成功删除 ${selectedRowKeys.length} 个用户`);
-          setSelectedRowKeys([]);
-          fetchUsers();
-        } catch {
-          message.error('批量删除失败');
         }
+        setSelectedRowKeys(failed);
+        fetchUsers();
       },
     });
-  };
-
-  const getRoleTag = (role: string) => {
-    const roleConfig: Record<string, { color: string; label: string }> = {
-      admin: { color: 'red', label: '管理员' },
-      hr: { color: 'blue', label: 'HR' },
-      interviewer: { color: 'green', label: '面试官' },
-    };
-    const config = roleConfig[role] || { color: 'default', label: role };
-    return <Tag color={config.color}>{config.label}</Tag>;
   };
 
   const columns = [
@@ -239,7 +244,7 @@ const UsersList: React.FC = () => {
           </Tooltip>
           <Popconfirm
             title="确定删除该用户吗？"
-            description="此操作不可恢复"
+            description="账号将移入用户回收站，历史招聘记录将保留。"
             onConfirm={() => handleDelete(record.id)}
             okText="确定"
             cancelText="取消"
@@ -255,12 +260,12 @@ const UsersList: React.FC = () => {
 
   return (
     <div>
-      <div style={{ marginBottom: 32, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end' }}>
+      <div style={{ marginBottom: 32, display: 'flex', flexWrap: 'wrap', gap: 16, justifyContent: 'space-between', alignItems: 'flex-end' }}>
         <div>
           <Title level={2} style={{ margin: 0 }}>用户管理</Title>
           <Text type="secondary">管理系统用户及权限分配</Text>
         </div>
-        <Space>
+        <Space wrap>
           {selectedRowKeys.length > 0 && (
             <>
               <span style={{ lineHeight: '32px' }}>已选 {selectedRowKeys.length} 项</span>
@@ -268,6 +273,7 @@ const UsersList: React.FC = () => {
               <Button onClick={() => setSelectedRowKeys([])}>取消选择</Button>
             </>
           )}
+          <Button icon={<DeleteOutlined />} onClick={() => setShowRecycleBin(true)}>用户回收站</Button>
           <Button icon={<ReloadOutlined />} onClick={fetchUsers}>刷新</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>新增用户</Button>
         </Space>
@@ -291,6 +297,18 @@ const UsersList: React.FC = () => {
           onChange: (keys) => setSelectedRowKeys(keys),
         }}
       />
+
+      <Modal
+        title="用户回收站"
+        open={showRecycleBin}
+        onCancel={() => setShowRecycleBin(false)}
+        width={920}
+        centered
+        destroyOnHidden
+        footer={<Button onClick={() => setShowRecycleBin(false)}>关闭</Button>}
+      >
+        <UserRecycleBin onRestored={fetchUsers} />
+      </Modal>
 
       <Modal
         title={isEditModal ? '编辑用户' : '新增用户'}
@@ -369,3 +387,104 @@ const UsersList: React.FC = () => {
 };
 
 export default UsersList;
+
+interface DeletedUser {
+  id: string;
+  full_name: string | null;
+  deleted_email: string | null;
+  role: string;
+  deleted_at: string;
+}
+
+function UserRecycleBin({ onRestored }: { onRestored: () => void }) {
+  const [users, setUsers] = useState<DeletedUser[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [search, setSearch] = useState('');
+  const [target, setTarget] = useState<DeletedUser | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [form] = Form.useForm();
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      setUsers(await request.get('/auth/users/recycle-bin'));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { void load(); }, []);
+
+  const restore = async ({ email }: { email: string }) => {
+    if (!target) return;
+    setSaving(true);
+    try {
+      await request.post(`/auth/users/${target.id}/restore`, { email });
+      setUsers(rows => rows.filter(row => row.id !== target.id));
+      setTarget(null);
+      onRestored();
+      message.success('已恢复到用户管理，账号仍处于禁用状态');
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status === 409) {
+        form.setFields([{ name: 'email', errors: [getErrorMessage(error, '该邮箱已被占用')] }]);
+      } else {
+        message.error(getErrorMessage(error, '恢复失败，请刷新后重试'));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const keyword = search.trim().toLowerCase();
+  const matches = !keyword ? users : users.filter(user =>
+    [user.full_name, user.deleted_email].some(value => value?.toLowerCase().includes(keyword)),
+  );
+
+  return (
+    <div>
+      <Typography.Paragraph type="secondary">
+        恢复后，账号将以禁用状态返回用户管理。
+      </Typography.Paragraph>
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Input allowClear placeholder="搜索姓名或原邮箱" value={search}
+          onChange={event => setSearch(event.target.value)} />
+        <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
+      </Space>
+      <Table<DeletedUser>
+        rowKey="id"
+        loading={loading}
+        dataSource={failed ? [] : matches}
+        scroll={{ x: 720, y: '40vh' }}
+        locale={{ emptyText: failed ? '加载失败，请刷新重试' : keyword ? '未找到匹配的用户' : '用户回收站为空' }}
+        pagination={{ showTotal: total => `共 ${total} 条` }}
+        columns={[
+          { title: '姓名', dataIndex: 'full_name', render: name => name || '—' },
+          { title: '原邮箱', dataIndex: 'deleted_email', render: email => email || '—' },
+          { title: '角色', dataIndex: 'role', render: getRoleTag },
+          { title: '删除时间', dataIndex: 'deleted_at', render: date => new Date(date).toLocaleString('zh-CN') },
+          { title: '操作', render: (_, user) => (
+            <Button type="link" icon={<UndoOutlined />} onClick={() => {
+              setTarget(user);
+              form.setFields([{ name: 'email', value: user.deleted_email || '', errors: [] }]);
+            }}>恢复</Button>
+          ) },
+        ]}
+      />
+      <Modal title={`恢复用户 ${target?.full_name || ''}`} open={!!target} forceRender
+        okText="确认恢复" cancelText="取消" confirmLoading={saving}
+        onCancel={() => { if (!saving) setTarget(null); }} onOk={() => form.submit()}>
+        <Typography.Paragraph>将保留原角色和历史记录。请在用户管理中核对权限、重置密码后再启用。</Typography.Paragraph>
+        <Form form={form} layout="vertical" onFinish={restore}>
+          <Form.Item name="email" label="登录邮箱" extra="原邮箱已被占用时，可改用其他邮箱。"
+            rules={[{ required: true, type: 'email', message: '请输入有效的邮箱地址' }]}>
+            <Input disabled={saving} />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
+  );
+}

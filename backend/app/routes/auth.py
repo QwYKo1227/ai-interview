@@ -10,6 +10,8 @@ from app.schemas.user import (
     AdminResetPasswordRequest,
     ChangePasswordRequest,
     CurrentUserResponse,
+    DeletedUserResponse,
+    UserRestore,
     Token,
     UserCreate,
     UserLogin,
@@ -24,8 +26,9 @@ from app.core.rate_limit import enforce_rate_limit
 from app.core.host_policy import resolve_request_origin
 from app.core.password_policy import validate_password_policy
 from sqlalchemy.exc import IntegrityError
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+from uuid import UUID
 
 
 LOGIN_ERROR = "公司、账号或密码错误"
@@ -258,7 +261,7 @@ def get_users(
     db: Session = Depends(get_tenant_db),
     current_user: UserResponse = Depends(check_roles([UserRole.ADMIN]))
 ):
-    query = db.query(User).offset(skip)
+    query = db.query(User).filter(User.deleted_at.is_(None)).offset(skip)
     if limit is not None:
         query = query.limit(limit)
     return query.all()
@@ -313,7 +316,20 @@ def create_user(
 def get_interviewers(db: Session = Depends(get_tenant_db)):
     # Helper to get all interviewers (HR and Interviewer roles can be assigned)
     # Accessible by authenticated users to assign to interviews
-    return db.query(User).filter(User.role.in_([UserRole.HR, UserRole.INTERVIEWER, UserRole.ADMIN])).all()
+    return db.query(User).filter(User.deleted_at.is_(None), User.role.in_([UserRole.HR, UserRole.INTERVIEWER, UserRole.ADMIN])).all()
+
+
+def _get_user_for_update(db: Session, user_id: UUID) -> User:
+    user = (
+        db.query(User)
+        .filter(User.id == user_id, User.deleted_at.is_(None))
+        .with_for_update()
+        .first()
+    )
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return user
+
 
 @router.put("/users/{user_id}", response_model=UserResponse)
 def update_user(
@@ -323,15 +339,12 @@ def update_user(
     current_user: UserResponse = Depends(check_roles([UserRole.ADMIN]))
 ):
     """更新用户信息"""
-    from uuid import UUID
     try:
         uuid = UUID(user_id)
     except ValueError:
         raise HTTPException(status_code=400, detail="无效的用户ID")
 
-    db_user = db.query(User).filter(User.id == uuid).first()
-    if not db_user:
-        raise HTTPException(status_code=404, detail="用户不存在")
+    db_user = _get_user_for_update(db, uuid)
 
     data = user_update.dict(exclude_unset=True)
     if "full_name" in data:
@@ -350,7 +363,6 @@ def update_user_role(
     current_user: UserResponse = Depends(check_roles([UserRole.ADMIN]))
 ):
     """更新用户角色"""
-    from uuid import UUID
     try:
         uuid = UUID(user_id)
     except ValueError:
@@ -361,9 +373,7 @@ def update_user_role(
     except ValueError:
         raise HTTPException(status_code=400, detail="无效的角色")
 
-    db_user = db.query(User).filter(User.id == uuid).first()
-    if not db_user:
-        raise HTTPException(status_code=404, detail="用户不存在")
+    db_user = _get_user_for_update(db, uuid)
 
     # 防止管理员修改自己的角色
     if db_user.id == current_user.id:
@@ -385,15 +395,12 @@ def toggle_user_status(
     current_user: UserResponse = Depends(check_roles([UserRole.ADMIN]))
 ):
     """切换用户状态（启用/禁用）"""
-    from uuid import UUID
     try:
         uuid = UUID(user_id)
     except ValueError:
         raise HTTPException(status_code=400, detail="无效的用户ID")
 
-    db_user = db.query(User).filter(User.id == uuid).first()
-    if not db_user:
-        raise HTTPException(status_code=404, detail="用户不存在")
+    db_user = _get_user_for_update(db, uuid)
 
     # 防止禁用自己
     if db_user.id == current_user.id:
@@ -417,16 +424,13 @@ def reset_user_password(
     current_user: User = Depends(check_roles([UserRole.ADMIN])),
 ):
     """Allow an administrator to replace another tenant user's password."""
-    from uuid import UUID
 
     try:
         uuid = UUID(user_id)
     except ValueError:
         raise HTTPException(status_code=400, detail="无效的用户ID") from None
 
-    db_user = db.query(User).filter(User.id == uuid).first()
-    if not db_user:
-        raise HTTPException(status_code=404, detail="用户不存在")
+    db_user = _get_user_for_update(db, uuid)
     if db_user.id == current_user.id:
         raise HTTPException(status_code=400, detail="请在个人设置中修改自己的密码")
 
@@ -444,20 +448,75 @@ def delete_user(
     current_user: UserResponse = Depends(check_roles([UserRole.ADMIN]))
 ):
     """删除用户"""
-    from uuid import UUID
     try:
         uuid = UUID(user_id)
     except ValueError:
         raise HTTPException(status_code=400, detail="无效的用户ID")
 
-    db_user = db.query(User).filter(User.id == uuid).first()
-    if not db_user:
-        raise HTTPException(status_code=404, detail="用户不存在")
+    db_user = _get_user_for_update(db, uuid)
 
     # 防止删除自己
     if db_user.id == current_user.id:
         raise HTTPException(status_code=400, detail="不能删除自己的账户")
 
-    db.delete(db_user)
+    if has_nonclosed_owned_positions(db, db_user.id):
+        raise HTTPException(status_code=409, detail="请先转交该用户负责的未关闭岗位")
+
+    # 保留历史岗位和审批记录引用，释放原邮箱供新账号使用。
+    db_user.deleted_at = datetime.now(timezone.utc)
+    db_user.is_active = False
+    db_user.credential_version += 1
+    db_user.deleted_email = db_user.email
+    db_user.email = f"deleted-{db_user.id.hex}@example.com"
     db.commit()
     return {"success": True, "message": "用户已删除"}
+
+
+@router.get("/users/recycle-bin", response_model=List[DeletedUserResponse])
+def list_deleted_users(
+    db: Session = Depends(get_tenant_db),
+    current_user: User = Depends(check_roles([UserRole.ADMIN])),
+):
+    return (
+        db.query(User)
+        .filter(User.deleted_at.isnot(None))
+        .order_by(User.deleted_at.desc(), User.id)
+        .all()
+    )
+
+
+@router.post("/users/{user_id}/restore", response_model=UserResponse)
+def restore_user(
+    user_id: UUID,
+    payload: UserRestore,
+    db: Session = Depends(get_tenant_db),
+    current_user: User = Depends(check_roles([UserRole.ADMIN])),
+):
+    user = (
+        db.query(User)
+        .filter(User.id == user_id, User.deleted_at.isnot(None))
+        .with_for_update()
+        .first()
+    )
+    if user is None:
+        raise HTTPException(status_code=404, detail="回收站中未找到该用户")
+
+    email = str(payload.email).strip().lower()
+    conflict = "该邮箱已被占用，请更换邮箱后重试"
+    if db.query(User.id).filter(User.email == email, User.id != user_id).first():
+        raise HTTPException(status_code=409, detail=conflict)
+
+    user.email = email
+    user.deleted_email = None
+    user.deleted_at = None
+    user.is_active = False
+    user.credential_version += 1
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        if _is_email_unique_conflict(error):
+            raise HTTPException(status_code=409, detail=conflict) from None
+        raise
+    db.refresh(user)
+    return user

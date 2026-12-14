@@ -1,3 +1,4 @@
+from datetime import datetime
 from pydantic import BaseModel, EmailStr, ConfigDict, Field
 from typing import Optional
 from uuid import UUID
@@ -11,6 +12,19 @@ class UserBase(BaseModel):
 
 class UserCreate(UserBase):
     password: str
+
+class DeletedUserResponse(BaseModel):
+    id: UUID
+    full_name: Optional[str]
+    role: Optional[UserRole]
+    deleted_email: Optional[str]
+    deleted_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UserRestore(BaseModel):
+    email: EmailStr
+
 
 class UserLogin(BaseModel):
     tenant_code: str = Field(min_length=1, max_length=64)

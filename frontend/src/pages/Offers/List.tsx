@@ -731,10 +731,12 @@ const OffersList: React.FC = () => {
             </Tooltip>
           )}
           {user?.role === 'admin' && record.status === 'rejected' && !record.actual_onboarded_at && !record.departed_at && (
-            <Button type="link" size="small" icon={<RollbackOutlined />} onClick={() => {
-              setRollbackOffer(record);
-              rollbackForm.resetFields();
-            }}>回退到草稿</Button>
+            <Tooltip title="回退到草稿">
+              <Button type="text" aria-label="回退到草稿" icon={<RollbackOutlined />} onClick={() => {
+                setRollbackOffer(record);
+                rollbackForm.resetFields();
+              }} />
+            </Tooltip>
           )}
           {canManageOffer && ['draft', 'pending', 'sent'].includes(record.status) && (
             <Popconfirm title="确定撤回此Offer？" onConfirm={() => handleWithdraw(record.id)}>

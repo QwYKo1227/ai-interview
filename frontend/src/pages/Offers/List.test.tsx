@@ -192,10 +192,12 @@ describe('OffersList editing', () => {
     user.role = 'hr';
     const view = render(<OffersList />);
     expect(await screen.findByText('已拒绝')).toBeInTheDocument();
-    expect(screen.queryByText('回退到草稿')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '回退到草稿' })).not.toBeInTheDocument();
     user.role = 'admin';
     view.rerender(<OffersList />);
-    fireEvent.click(await screen.findByText('回退到草稿'));
+    const rollback = await screen.findByRole('button', { name: '回退到草稿' });
+    expect(rollback.textContent).toBe('');
+    fireEvent.click(rollback);
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(dialog.getByText('确认回退'));
     expect(await dialog.findByText('请填写回退原因')).toBeInTheDocument();
@@ -233,6 +235,6 @@ describe('OffersList editing', () => {
 
     expect(await screen.findByText('已拒绝')).toBeInTheDocument();
     expect(screen.queryByText('已入职')).not.toBeInTheDocument();
-    expect(screen.queryByText('回退到草稿')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '回退到草稿' })).not.toBeInTheDocument();
   });
 });

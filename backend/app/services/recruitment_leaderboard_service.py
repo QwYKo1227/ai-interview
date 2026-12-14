@@ -62,6 +62,7 @@ def calculate_leaderboard(
         user_id
         for (user_id,) in db.query(User.id).filter(
             User.id.in_(overview_user_ids),
+            User.deleted_at.is_(None),
             User.role.in_([UserRole.HR, UserRole.ADMIN]),
         ).all()
     }

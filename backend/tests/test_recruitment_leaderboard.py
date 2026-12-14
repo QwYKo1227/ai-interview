@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
+import pytest
+
+from app.models.models import PositionStatus, RecruitmentSettlement
 from app.schemas.recruitment_performance import PerformanceOverview, PersonScore
 from app.services.recruitment_leaderboard_service import build_leaderboard
 from app.services.recruitment_performance_service import sync_position_slots
@@ -47,6 +50,41 @@ def test_hr_can_view_minimal_leaderboard(client, db, auth_headers, test_user, te
             "is_current_user": True,
         }
     ]
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_deleted_hr_leaves_ranking_but_keeps_history(
+    client, db, admin_auth_headers, test_user, test_position, settled,
+):
+    test_position.created_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    sync_position_slots(db, test_position, assigned_at=test_position.created_at)
+    test_position.status = PositionStatus.CLOSED
+    db.commit()
+    user_path = f"/api/auth/users/{test_user.id}"
+    email = test_user.email
+    overview = "/api/recruitment-performance/overview?period=2026-Q3"
+    ranking = "/api/recruitment-performance/leaderboard?period=2026-Q3"
+    snapshot = client.get(overview, headers=admin_auth_headers).json()
+    if settled:
+        snapshot.update(status="settled", settlement_version=1)
+        db.add(RecruitmentSettlement(
+            tenant_id=test_user.tenant_id, period="2026-Q3", version=1, snapshot=snapshot,
+        ))
+        db.commit()
+
+    def entries():
+        response = client.get(ranking, headers=admin_auth_headers)
+        assert response.status_code == 200
+        return response.json()["entries"]
+
+    original = entries()
+    assert len(original) == 1
+    assert client.delete(user_path, headers=admin_auth_headers).status_code == 200
+    assert entries() == []
+    history = client.get(overview, headers=admin_auth_headers).json()
+    assert history["people"][0]["user_id"] == snapshot["people"][0]["user_id"]
+    assert client.post(user_path + "/restore", json={"email": email}, headers=admin_auth_headers).status_code == 200
+    assert entries() == original
 
 
 def test_interviewer_cannot_view_leaderboard(client, interviewer_auth_headers):

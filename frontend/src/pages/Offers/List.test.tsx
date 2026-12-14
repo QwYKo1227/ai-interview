@@ -197,6 +197,8 @@ describe('OffersList editing', () => {
     view.rerender(<OffersList />);
     const rollback = await screen.findByRole('button', { name: '回退到草稿' });
     expect(rollback.textContent).toBe('');
+    const actions = screen.getAllByRole('button', { name: /^(回退到草稿|更正为接受)$/ });
+    expect(actions.map(button => button.getAttribute('aria-label'))).toEqual(['回退到草稿', '更正为接受']);
     fireEvent.click(rollback);
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(dialog.getByText('确认回退'));

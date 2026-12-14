@@ -721,20 +721,20 @@ const OffersList: React.FC = () => {
               </Tooltip>}
             </>
           )}
-          {record.status === 'rejected' && record.can_decide && (
-            <Tooltip title="更正为接受">
-              <Button type="text" style={{ color: '#52c41a' }} icon={<CheckOutlined />} onClick={() => {
-                setCurrentOffer(record);
-                acceptForm.resetFields();
-                setAcceptModalVisible(true);
-              }} />
-            </Tooltip>
-          )}
           {user?.role === 'admin' && record.status === 'rejected' && !record.actual_onboarded_at && !record.departed_at && (
             <Tooltip title="回退到草稿">
               <Button type="text" aria-label="回退到草稿" icon={<RollbackOutlined />} onClick={() => {
                 setRollbackOffer(record);
                 rollbackForm.resetFields();
+              }} />
+            </Tooltip>
+          )}
+          {record.status === 'rejected' && record.can_decide && (
+            <Tooltip title="更正为接受">
+              <Button type="text" aria-label="更正为接受" style={{ color: '#52c41a' }} icon={<CheckOutlined />} onClick={() => {
+                setCurrentOffer(record);
+                acceptForm.resetFields();
+                setAcceptModalVisible(true);
               }} />
             </Tooltip>
           )}

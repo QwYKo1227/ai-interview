@@ -7,6 +7,7 @@ from app.schemas.offer import (
     OfferCreate, OfferUpdate, OfferResponse, OfferListResponse,
     OfferStats,
     OfferDecisionRequest,
+    OfferRollbackRequest,
     OfferDepartureRequest,
 )
 from app.schemas.recruitment_performance import OnboardingConfirmation
@@ -218,6 +219,17 @@ def reopen_offer(
         return {"success": True, "message": "Offer已重新打开", "offer_id": str(offer.id)}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+@router.post("/{offer_id}/rollback")
+def rollback_offer(
+    offer_id: UUID,
+    request: OfferRollbackRequest,
+    db: Session = Depends(get_tenant_db),
+    current_user: User = Depends(check_roles([UserRole.ADMIN])),
+):
+    offer = offer_service.rollback_rejected_offer(db, offer_id, current_user, request.reason)
+    return {"success": True, "status": offer.status.value}
+
 
 @router.delete("/{offer_id}")
 def delete_offer(

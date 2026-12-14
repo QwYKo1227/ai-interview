@@ -152,6 +152,12 @@ class OfferDecisionRequest(BaseModel):
     correction_reason: Optional[str] = None
 
 
+class OfferRollbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 class OfferDepartureRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

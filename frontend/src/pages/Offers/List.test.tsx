@@ -8,8 +8,9 @@ vi.mock('../../utils/request', () => ({
   default: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
 }));
 
+const user = vi.hoisted(() => ({ id: 'admin-1', role: 'admin' }));
 vi.mock('../../contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 'admin-1', role: 'admin' } }),
+  useAuth: () => ({ user }),
 }));
 
 const acceptedOffer = {
@@ -54,6 +55,7 @@ const acceptedOffer = {
 
 describe('OffersList editing', () => {
   afterEach(() => {
+    user.role = 'admin';
     cleanup();
     vi.clearAllMocks();
   });
@@ -179,6 +181,30 @@ describe('OffersList editing', () => {
     expect(screen.queryByText('已入职')).not.toBeInTheDocument();
   });
 
+  it('only lets an admin roll a rejected offer back with a reason', async () => {
+    window.history.replaceState(null, '', '/offers');
+    const rejected = { ...acceptedOffer, status: 'rejected', accepted_at: null };
+    vi.mocked(request.get).mockImplementation(async (url: string) => {
+      if (url.startsWith('/offers?')) return { items: [rejected], total: 1 };
+      if (url === '/offers/stats') return null;
+      return { items: [] };
+    });
+    user.role = 'hr';
+    const view = render(<OffersList />);
+    expect(await screen.findByText('已拒绝')).toBeInTheDocument();
+    expect(screen.queryByText('回退到草稿')).not.toBeInTheDocument();
+    user.role = 'admin';
+    view.rerender(<OffersList />);
+    fireEvent.click(await screen.findByText('回退到草稿'));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByText('确认回退'));
+    expect(await dialog.findByText('请填写回退原因')).toBeInTheDocument();
+    expect(request.post).not.toHaveBeenCalled();
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: ' 未发放 ' } });
+    fireEvent.click(dialog.getByText('确认回退'));
+    await waitFor(() => expect(request.post).toHaveBeenCalledWith('/offers/offer-1/rollback', { reason: '未发放' }));
+  });
+
   it('shows the current rejected status for legacy inconsistent onboarding data', async () => {
     const rejectedOffer = {
       ...acceptedOffer,
@@ -207,5 +233,6 @@ describe('OffersList editing', () => {
 
     expect(await screen.findByText('已拒绝')).toBeInTheDocument();
     expect(screen.queryByText('已入职')).not.toBeInTheDocument();
+    expect(screen.queryByText('回退到草稿')).not.toBeInTheDocument();
   });
 });

@@ -51,7 +51,8 @@ def _decision_fields(offer: Offer, current_user: Optional[User]) -> Dict[str, An
     }
 
 def create_offer(db: Session, offer_data: OfferCreate, user_id: UUID) -> Offer:
-    resume = db.query(Resume).filter(Resume.id == offer_data.resume_id).first()
+    # Serialize draft creation with restoring a rejected offer for this resume.
+    resume = db.query(Resume).filter(Resume.id == offer_data.resume_id).with_for_update().first()
     if not resume:
         raise HTTPException(status_code=404, detail="Resume not found")
     
@@ -342,7 +343,8 @@ def record_offer_decision(
     rejection_detail: Optional[str] = None,
     correction_reason: Optional[str] = None,
 ) -> Offer:
-    offer = db.query(Offer).filter(Offer.id == offer_id).first()
+    # Recheck the decision state under the same lock used by admin rollback.
+    offer = db.query(Offer).filter(Offer.id == offer_id).with_for_update().populate_existing().first()
     if not offer:
         raise ValueError("Offer不存在")
     if not can_decide_offer(offer, actor):
@@ -617,6 +619,57 @@ def get_offer_decision_audits(db: Session, offer_id: UUID) -> List[Dict[str, Any
         }
         for row in rows
     ]
+
+def rollback_rejected_offer(db: Session, offer_id: UUID, actor: User, reason: str) -> Offer:
+    if actor.role != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以回退Offer")
+    offer = _offer_access_query(db, actor).filter(Offer.id == offer_id).with_for_update().first()
+    if not offer:
+        raise HTTPException(status_code=404, detail="Offer不存在")
+    if offer.status != OfferStatus.REJECTED or offer.actual_onboarded_at or offer.departed_at:
+        raise HTTPException(status_code=400, detail="只能回退未入职、未离职的已拒绝Offer")
+
+    resume = db.query(Resume).filter(Resume.id == offer.resume_id).with_for_update().first()
+    if not resume or resume.status != ResumeStatus.OFFER_REJECTED:
+        raise HTTPException(status_code=409, detail="简历状态与Offer不一致，请核实后再操作")
+    conflict = db.query(Offer.id).filter(
+        Offer.resume_id == resume.id,
+        Offer.id != offer.id,
+        or_(Offer.created_at > offer.created_at, Offer.status.in_([
+            OfferStatus.DRAFT, OfferStatus.PENDING, OfferStatus.SENT, OfferStatus.ACCEPTED,
+        ])),
+    ).first()
+    if conflict:
+        raise HTTPException(status_code=409, detail="该候选人已有更新或进行中的Offer，无法回退")
+
+    sent_event = db.query(ResumeStatusEvent).filter(
+        ResumeStatusEvent.resume_id == resume.id,
+        ResumeStatusEvent.source_id == offer.id,
+        ResumeStatusEvent.source == "offer_sent",
+    ).order_by(ResumeStatusEvent.occurred_at.desc()).first()
+    # Legacy offers may have no send event. Only restore pre-offer stages.
+    restored = ResumeStatus.INTERVIEW_PASSED
+    if sent_event and sent_event.old_status == ResumeStatus.OFFER_PENDING.value:
+        restored = ResumeStatus.OFFER_PENDING
+
+    revoke_public_tokens(db, offer.tenant_id, "offer", offer.id)
+    offer.token = None
+    offer.sent_at = offer.accepted_at = offer.rejected_at = None
+    offer.rejected_reason = None
+    offer.status = OfferStatus.DRAFT
+    db.add(OfferDecisionAudit(
+        tenant_id=offer.tenant_id, offer_id=offer.id, actor_id=actor.id,
+        previous_status=OfferStatus.REJECTED.value, new_status=offer.status.value,
+        correction_reason=reason,
+    ))
+    record_resume_status_event(
+        db, resume, resume.status, restored, source="offer_rollback",
+        source_id=offer.id, actor_id=actor.id, reason=reason,
+    )
+    resume.status = restored
+    db.commit()
+    return offer
+
 
 def withdraw_offer(db: Session, offer_id: UUID, reason: Optional[str] = None) -> Offer:
     offer = db.query(Offer).filter(Offer.id == offer_id).first()

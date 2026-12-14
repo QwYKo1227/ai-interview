@@ -2,7 +2,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from datetime import datetime, timedelta
 
-from app.models.models import Offer, OfferDecisionAudit, OfferStatus, Resume, ResumeStatus
+from app.models.models import Offer, OfferDecisionAudit, OfferStatus, Resume, ResumeStatus, ResumeStatusEvent
 
 
 def _sent_offer(db, position, resume, creator):
@@ -23,6 +23,79 @@ def _sent_offer(db, position, resume, creator):
     db.commit()
     db.refresh(offer)
     return offer
+
+
+def test_admin_can_restore_mistaken_rejection_and_delete_draft(
+    client, db, auth_headers, admin_auth_headers, test_admin, test_position, test_resume, test_user
+):
+    offer = _sent_offer(db, test_position, test_resume, test_user)
+    offer.status = OfferStatus.DRAFT
+    test_resume.status = ResumeStatus.OFFER_PENDING
+    db.commit()
+    path = f"/api/offers/{offer.id}"
+    assert client.post(path + "/mark-pending-confirmation", headers=auth_headers).status_code == 200
+    assert client.post(path + "/decision", headers=auth_headers, json={
+        "decision": "rejected", "rejection_reason": "personal",
+    }).status_code == 200
+    payload = {"reason": "  实际未发放  "}
+    assert client.delete(path, headers=admin_auth_headers).status_code == 400
+    assert client.post(path + "/rollback", headers=auth_headers, json=payload).status_code == 403
+    assert client.post(path + "/rollback", headers=admin_auth_headers, json={"reason": " "}).status_code == 422
+    result = client.post(path + "/rollback", headers=admin_auth_headers, json=payload)
+    assert result.status_code == 200, result.text
+    db.refresh(offer)
+    db.refresh(test_resume)
+    assert offer.status == OfferStatus.DRAFT
+    assert offer.sent_at is offer.rejected_at is offer.accepted_at is offer.rejected_reason is None
+    assert test_resume.status == ResumeStatus.OFFER_PENDING
+    audit = db.query(OfferDecisionAudit).filter_by(offer_id=offer.id, new_status="draft").one()
+    assert (audit.actor_id, audit.previous_status, audit.correction_reason) == (test_admin.id, "rejected", "实际未发放")
+    event = db.query(ResumeStatusEvent).filter_by(source_id=offer.id, source="offer_rollback").one()
+    assert event.new_status == "offer_pending"
+    assert client.post(path + "/rollback", headers=admin_auth_headers, json=payload).status_code == 400
+    assert client.delete(path, headers=auth_headers).status_code == 200
+
+
+def test_legacy_rollback_without_send_event_restores_interview_passed(
+    client, db, admin_auth_headers, test_position, test_resume, test_user
+):
+    offer = _sent_offer(db, test_position, test_resume, test_user)
+    offer.status = OfferStatus.REJECTED
+    offer.token = "legacy-link"
+    test_resume.status = ResumeStatus.OFFER_REJECTED
+    db.commit()
+    path = f"/api/offers/{offer.id}"
+    result = client.post(path + "/rollback", headers=admin_auth_headers, json={"reason": "未发放"})
+    assert result.status_code == 200
+    db.refresh(offer)
+    db.refresh(test_resume)
+    assert offer.token is None
+    assert test_resume.status == ResumeStatus.INTERVIEW_PASSED
+    stale = client.post(path + "/decision", headers=admin_auth_headers, json={
+        "decision": "accepted", "correction_reason": "更正",
+    })
+    assert stale.status_code == 400
+
+
+def test_rollback_protects_onboarding_and_newer_offers(
+    client, db, admin_auth_headers, test_position, test_resume, test_user
+):
+    offer = _sent_offer(db, test_position, test_resume, test_user)
+    offer.status = OfferStatus.REJECTED
+    offer.actual_onboarded_at = datetime.utcnow()
+    test_resume.status = ResumeStatus.OFFER_REJECTED
+    db.commit()
+    path = f"/api/offers/{offer.id}/rollback"
+    payload = {"reason": "误操作"}
+    assert client.post(path, headers=admin_auth_headers, json=payload).status_code == 400
+    offer.actual_onboarded_at = None
+    _sent_offer(db, test_position, test_resume, test_user)
+    assert client.post(path, headers=admin_auth_headers, json=payload).status_code == 409
+    test_resume.status = ResumeStatus.OFFER_REJECTED
+    db.commit()
+    assert client.post(path, headers=admin_auth_headers, json=payload).status_code == 409
+    db.refresh(offer)
+    assert offer.status == OfferStatus.REJECTED
 
 
 def test_quality_offer_link_filters_by_resume_id_even_for_same_name_candidates(

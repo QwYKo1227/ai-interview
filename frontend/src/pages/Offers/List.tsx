@@ -147,6 +147,9 @@ const OffersList: React.FC = () => {
   const [detailDrawerVisible, setDetailDrawerVisible] = useState(false);
   const [statusModalVisible, setStatusModalVisible] = useState(false);
   const [rejectModalVisible, setRejectModalVisible] = useState(false);
+  const [rollbackOffer, setRollbackOffer] = useState<Offer | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [rollbackForm] = Form.useForm();
   const [acceptModalVisible, setAcceptModalVisible] = useState(false);
   const [onboardingModalVisible, setOnboardingModalVisible] = useState(false);
   const [departureModalVisible, setDepartureModalVisible] = useState(false);
@@ -399,6 +402,23 @@ const OffersList: React.FC = () => {
       window.dispatchEvent(new Event('offer-pending-updated'));
     } catch (error: any) {
       message.error(error.response?.data?.detail || '操作失败');
+    }
+  };
+
+  const handleRollback = async ({ reason }: { reason: string }) => {
+    if (!rollbackOffer || rollingBack) return;
+    setRollingBack(true);
+    try {
+      await request.post(`/offers/${rollbackOffer.id}/rollback`, { reason: reason.trim() });
+      setRollbackOffer(null);
+      message.success('Offer 已回退到草稿，简历状态已同步更新');
+      fetchOffers();
+      fetchStats();
+      window.dispatchEvent(new Event('offer-pending-updated'));
+    } catch (error: any) {
+      message.error(error.response?.data?.detail || '回退失败');
+    } finally {
+      setRollingBack(false);
     }
   };
 
@@ -710,6 +730,12 @@ const OffersList: React.FC = () => {
               }} />
             </Tooltip>
           )}
+          {user?.role === 'admin' && record.status === 'rejected' && !record.actual_onboarded_at && !record.departed_at && (
+            <Button type="link" size="small" icon={<RollbackOutlined />} onClick={() => {
+              setRollbackOffer(record);
+              rollbackForm.resetFields();
+            }}>回退到草稿</Button>
+          )}
           {canManageOffer && ['draft', 'pending', 'sent'].includes(record.status) && (
             <Popconfirm title="确定撤回此Offer？" onConfirm={() => handleWithdraw(record.id)}>
               <Tooltip title="撤回">
@@ -724,7 +750,7 @@ const OffersList: React.FC = () => {
               </Tooltip>
             </Popconfirm>
           )}
-          {canManageOffer && <Popconfirm title="确定删除此Offer？此操作不可恢复。" onConfirm={() => handleDelete(record.id)}>
+          {canManageOffer && ['draft', 'withdrawn'].includes(record.status) && <Popconfirm title="确定删除此Offer？此操作不可恢复。" onConfirm={() => handleDelete(record.id)}>
             <Tooltip title="删除">
               <Button type="text" danger icon={<DeleteOutlined />} />
             </Tooltip>
@@ -1118,6 +1144,23 @@ const OffersList: React.FC = () => {
         cancelText="取消"
       >
         <p>系统不会发送 Offer 邮件。请确认已通过线下渠道将 Offer 交付候选人，再将状态变更为“Offer待确认”。之后由该岗位招聘负责人登记候选人的最终结果。</p>
+      </Modal>
+
+      <Modal
+        title="将已拒绝的 Offer 回退到草稿"
+        open={!!rollbackOffer}
+        okText="确认回退"
+        confirmLoading={rollingBack}
+        onCancel={() => !rollingBack && setRollbackOffer(null)}
+        onOk={() => rollbackForm.submit()}
+      >
+        <p>请确认尚未向 {rollbackOffer?.candidate_name} 发放“{rollbackOffer?.position_title}”的 Offer。</p>
+        <p>回退将清除发放时间和拒绝结果，恢复简历阶段，并使旧确认链接失效。草稿可编辑或删除。</p>
+        <Form form={rollbackForm} layout="vertical" onFinish={handleRollback}>
+          <Form.Item name="reason" label="回退原因" rules={[{ required: true, whitespace: true, message: '请填写回退原因' }]}>
+            <Input.TextArea rows={3} maxLength={1000} showCount />
+          </Form.Item>
+        </Form>
       </Modal>
 
       <Modal

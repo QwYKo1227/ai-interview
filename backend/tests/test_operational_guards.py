@@ -585,26 +585,21 @@ def test_production_access_logs_cannot_record_public_token_urls():
     assert "Get-Content" not in windows_verifier
 
 
-def test_rollout_waits_for_caddy_ca_before_each_certificate_export():
+def test_rollout_checks_company_tls_after_each_caddy_start():
     root = Path(__file__).parents[2]
     rollout = (
         root / "docs" / "deployment" / "multi-tenant-production-rollout.md"
     ).read_text(encoding="utf-8")
-
-    exports = [
-        index
-        for index in range(len(rollout))
-        if rollout.startswith(
-            "caddy:/data/caddy/pki/authorities/local/root.crt",
-            index,
-        )
-    ]
-    assert len(exports) == 2
-    for export_index in exports:
-        preceding = rollout[max(0, export_index - 1200):export_index]
-        assert "CADDY_CA_READY" in preceding
-        assert "30" in preceding
-        assert "test -s /data/caddy/pki/authorities/local/root.crt" in preceding
+    assert "caddy:/data/caddy/pki/authorities/local/root.crt" not in rollout
+    starts = rollout.split("up -d caddy")[1:]
+    assert len(starts) == 2
+    for start in starts:
+        check = start.split("```", 1)[0]
+        assert "--retry-connrefused" in check
+        assert '--cacert "$RELEASE_DIR/company-root.crt"' in check
+        assert "https://interview.careray.com/api/auth/tenants" in check
+        assert "|| exit 1" in check
+        assert "--insecure" not in check
 
 
 def test_rollout_host_allowlist_and_https_order_match_production_policy():

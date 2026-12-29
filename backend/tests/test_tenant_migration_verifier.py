@@ -216,7 +216,15 @@ def test_production_caddy_defaults_to_unified_entry_domain():
     domains = "interview.careray.com"
 
     assert f"APP_DOMAINS:{domains}" in caddyfile
-    assert "tls internal" in caddyfile
+    tls_files = ["/etc/company-tls/fullchain.pem", "/etc/company-tls/interview.key"]
+    assert [line.split()[1:] for line in caddyfile.splitlines()
+            if line.strip().startswith("tls ")] == [tls_files]
+    caddy_service = compose.split("\n  caddy:\n", 1)[1].split("\nvolumes:", 1)[0]
+    for target in tls_files:
+        assert any(
+            line.strip().endswith(f":{target}:ro") and line.strip().startswith("- /")
+            for line in caddy_service.splitlines()
+        )
     assert 'Permissions-Policy "microphone=(self)"' in caddyfile
     assert "APP_DOMAINS" in compose
     assert domains in compose

@@ -12,7 +12,7 @@
 - 数据库负责人：备份、恢复演练、Alembic、行级安全和数据校验。
 - 文件负责人：备份并迁移 `backend_uploads`，核对历史文件。
 - 业务验收人：分别使用 Careray、Photonthix 和平台管理员账号验收。
-- 安全/网络负责人：内部 DNS、Caddy 根证书、HTTPS、SMTP 与密钥轮换。
+- 安全/网络负责人：内部 DNS、企业 CA 根证书、HTTPS、SMTP 与密钥轮换。
 
 发布前填好并双人复核：
 
@@ -859,28 +859,18 @@ docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml up -d backend f
 docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml ps
 ```
 
-平台控制面也必须经过正式 Caddy HTTPS 入口。先校验并启动 Caddy，等待内部 CA 根证书可导出；不得为了初始化而临时绕过 Host 策略或改走回环 HTTP：
+平台控制面也必须经过正式 Caddy HTTPS 入口。启动前从企业证书管理员取得并核对企业 CA 根证书，保存至 `$RELEASE_DIR/company-root.crt`。将站点证书链 `fullchain.pem` 和私钥 `interview.key` 部署在服务器的 `/home/hr/.config/ai-interview-tls/live/`，仅授权服务读取。Compose 将两者只读挂载到 `/etc/company-tls/`。私钥不得进入仓库或发布包。
+
+校验 Caddy 配置，启动后等待正式入口通过证书验证。
 
 ```bash
 docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml run --rm --no-deps caddy \
   caddy validate --config /etc/caddy/Caddyfile
 docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml up -d caddy
-CADDY_CA_READY=0
-for attempt in $(seq 1 30); do
-  if docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml exec -T caddy \
-    test -s /data/caddy/pki/authorities/local/root.crt; then
-    CADDY_CA_READY=1
-    break
-  fi
-  sleep 1
-done
-if [ "$CADDY_CA_READY" -ne 1 ]; then
-  echo 'Caddy内部CA根证书在30秒内未就绪' >&2
-  exit 1
-fi
-docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml cp \
-  caddy:/data/caddy/pki/authorities/local/root.crt \
-  "$RELEASE_DIR/ai-interview-caddy-root.crt"
+curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-max-time 30 \
+  --cacert "$RELEASE_DIR/company-root.crt" \
+  --resolve "interview.careray.com:443:$SERVER_IP" \
+  https://interview.careray.com/api/auth/tenants >/dev/null || exit 1
 ```
 
 使用受信 CA 和正式域名登录平台 API 并入驻 Photonthix。令牌和管理员密码仅存在当前 shell 变量中：
@@ -889,7 +879,7 @@ docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml cp \
 read -r -p '平台管理员邮箱: ' PLATFORM_ADMIN_EMAIL
 read -r -s -p '平台管理员密码: ' PLATFORM_ADMIN_PASSWORD; echo
 PLATFORM_TOKEN="$(curl --fail --silent --show-error \
-  --cacert "$RELEASE_DIR/ai-interview-caddy-root.crt" \
+  --cacert "$RELEASE_DIR/company-root.crt" \
   --resolve "interview.careray.com:443:$SERVER_IP" \
   -H 'Content-Type: application/json' \
   --data "$(jq -n --arg e "$PLATFORM_ADMIN_EMAIL" --arg p "$PLATFORM_ADMIN_PASSWORD" '{email:$e,password:$p}')" \
@@ -898,7 +888,7 @@ unset PLATFORM_ADMIN_PASSWORD
 
 read -r -s -p 'Photonthix 初始管理员密码: ' PHOTONTHIX_ADMIN_PASSWORD; echo
 curl --fail --silent --show-error \
-  --cacert "$RELEASE_DIR/ai-interview-caddy-root.crt" \
+  --cacert "$RELEASE_DIR/company-root.crt" \
   --resolve "interview.careray.com:443:$SERVER_IP" \
   -H "Authorization: Bearer $PLATFORM_TOKEN" \
   -H 'Content-Type: application/json' \
@@ -924,7 +914,7 @@ GET    /api/platform/tenants/{tenant_id}
 
 内部 DNS 必须把统一入口 `interview.careray.com` 解析到受控服务器。
 
-Caddy 配置使用内部 CA，站点块必须包含 `tls internal`，为统一入口域名提供 HTTPS。启动前先校验配置，再导出根证书：
+复用第 5 节已核对的企业 CA 根证书，再次校验站点证书链、私钥和统一入口。
 
 ```bash
 if ! docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml run --rm --no-deps caddy \
@@ -936,36 +926,16 @@ if ! docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml up -d cadd
   echo 'Caddy启动失败' >&2
   exit 1
 fi
-CADDY_CA_READY=0
-for attempt in $(seq 1 30); do
-  if docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml exec -T caddy \
-    test -s /data/caddy/pki/authorities/local/root.crt; then
-    CADDY_CA_READY=1
-    break
-  fi
-  sleep 1
-done
-if [ "$CADDY_CA_READY" -ne 1 ]; then
-  echo 'Caddy内部CA根证书在30秒内未就绪' >&2
-  exit 1
-fi
-if ! docker compose --env-file "$ENV_FILE" -f docker-compose.prod.yml cp \
-  caddy:/data/caddy/pki/authorities/local/root.crt \
-  "$RELEASE_DIR/ai-interview-caddy-root.crt"; then
-  echo 'Caddy根证书导出失败' >&2
-  exit 1
-fi
-if ! sha256sum "$RELEASE_DIR/ai-interview-caddy-root.crt" \
-  > "$RELEASE_DIR/ai-interview-caddy-root.crt.sha256"; then
-  echo 'Caddy根证书校验和生成失败' >&2
-  exit 1
-fi
+curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-max-time 30 \
+  --cacert "$RELEASE_DIR/company-root.crt" \
+  --resolve "interview.careray.com:443:$SERVER_IP" \
+  https://interview.careray.com/api/auth/tenants >/dev/null || exit 1
 ```
 
 通过企业设备管理把该根证书安装到受控客户端的“受信任根证书颁发机构”，并核对指纹。不得通过聊天工具让用户忽略证书警告。验证统一入口域名、证书链和 Host 透传：
 
 ```bash
-curl --fail --show-error --cacert "$RELEASE_DIR/ai-interview-caddy-root.crt" \
+curl --fail --show-error --cacert "$RELEASE_DIR/company-root.crt" \
   --resolve "interview.careray.com:443:$SERVER_IP" \
   https://interview.careray.com/api/auth/tenants
 ```

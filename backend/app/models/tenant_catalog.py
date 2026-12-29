@@ -61,6 +61,8 @@ COMPOSITE_TENANT_REFERENCES = (
     ("interviews", "resume_id", "resumes"),
     ("interviews", "position_id", "positions"),
     ("interviews", "interviewer_id", "users"),
+    ("interviews", "recording_owner_id", "users"),
+    ("interviews", "final_decision_by", "users"),
     ("interview_panels", "interview_id", "interviews"),
     ("interview_panels", "interviewer_id", "users"),
     ("offers", "resume_id", "resumes"),

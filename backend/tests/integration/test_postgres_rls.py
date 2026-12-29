@@ -15,6 +15,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import uuid
 
 import pytest
+from alembic.script import ScriptDirectory
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
@@ -38,7 +39,10 @@ from app.models.models import (
     User,
     UserRole,
 )
-from app.models.tenant_catalog import TENANT_TABLES as TENANT_TABLE_CATALOG
+from app.models.tenant_catalog import (
+    COMPOSITE_TENANT_REFERENCES,
+    TENANT_TABLES as TENANT_TABLE_CATALOG,
+)
 from app.models.tenant_models import (
     PlatformUser,
     PublicAccessToken,
@@ -2229,6 +2233,20 @@ def test_real_postgres_upgrade_downgrade_gates_and_data_preservation(
                 for table in TENANT_TABLES
             }
 
+            # The legacy revision predates audit events and HC slots. Replaying
+            # the migrations seeds both for positions created directly by fixtures.
+            assert careray_counts_before["position_events"] == 0
+            assert careray_counts_before["recruitment_hc_slots"] == 0
+            expected_events = set(connection.execute(text(
+                "SELECT id, 'STATUS_BASELINE' FROM positions "
+                "UNION ALL SELECT id, 'INITIAL_OWNER' FROM positions "
+                "WHERE hiring_manager_id IS NOT NULL"
+            )).tuples())
+            expected_slots = set(connection.execute(text(
+                "SELECT id, generate_series(1, greatest(headcount, 1)) FROM positions "
+                "WHERE deleted_at IS NULL AND status::text NOT IN ('CLOSED', 'CANCELLED')"
+            )).tuples())
+
         result = _run_alembic(
             migration_database_url, "downgrade", "m2n3o4p5q6r7"
         )
@@ -2313,11 +2331,12 @@ def test_real_postgres_upgrade_downgrade_gates_and_data_preservation(
 
         final_upgrade = _run_alembic(migration_database_url, "upgrade", "head")
         assert final_upgrade.returncode == 0, final_upgrade.stdout + final_upgrade.stderr
+        expected_head = ScriptDirectory(str(BACKEND_DIR / "alembic")).get_current_head()
 
         with migration_engine.begin() as connection:
             assert connection.execute(
                 text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "r7s8t9u0v1w2"
+            ).scalar_one() == expected_head
             assert connection.execute(
                 text(
                     "SELECT count(*) FROM pg_class c "
@@ -2327,13 +2346,17 @@ def test_real_postgres_upgrade_downgrade_gates_and_data_preservation(
                 ),
                 {"tables": list(TENANT_TABLES)},
             ).scalar_one() == len(TENANT_TABLES)
-            assert connection.execute(
+            references = connection.execute(
                 text(
-                    "SELECT count(*) FROM pg_constraint "
-                    "WHERE contype = 'f' AND conname LIKE 'fk_%_tenant' "
+                    "SELECT conname FROM pg_constraint "
+                    "WHERE contype = 'f' AND connamespace = 'public'::regnamespace "
                     "AND array_length(conkey, 1) = 2"
                 )
-            ).scalar_one() == 29
+            ).scalars()
+            assert set(references) == {
+                f"fk_{child}_{column}_tenant"
+                for child, column, _ in COMPOSITE_TENANT_REFERENCES
+            }
             connection.execute(
                 text(
                     "SELECT set_config('app.current_tenant_id', "
@@ -2346,7 +2369,17 @@ def test_real_postgres_upgrade_downgrade_gates_and_data_preservation(
                     text(f'SELECT count(*) FROM "{table}"')
                 ).scalar_one()
                 for table in TENANT_TABLES
-            } == careray_counts_before
+            } == {
+                **careray_counts_before,
+                "position_events": len(expected_events),
+                "recruitment_hc_slots": len(expected_slots),
+            }
+            assert set(connection.execute(text(
+                "SELECT position_id, event_type::text FROM position_events"
+            )).tuples()) == expected_events
+            assert set(connection.execute(text(
+                "SELECT position_id, slot_number FROM recruitment_hc_slots"
+            )).tuples()) == expected_slots
             connection.execute(
                 text(
                     "SELECT set_config('app.current_tenant_id', "

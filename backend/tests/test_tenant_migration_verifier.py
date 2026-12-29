@@ -151,11 +151,11 @@ def _seed_two_tenants(connection):
     return tenant_a, tenant_b
 
 
-def test_catalog_is_the_authoritative_28_table_44_relation_contract():
+def test_catalog_is_the_authoritative_28_table_46_relation_contract():
     assert len(TENANT_TABLES) == 28
-    assert len(COMPOSITE_TENANT_REFERENCES) == 44
+    assert len(COMPOSITE_TENANT_REFERENCES) == 46
     assert len(set(TENANT_TABLES)) == 28
-    assert len(set(COMPOSITE_TENANT_REFERENCES)) == 44
+    assert len(set(COMPOSITE_TENANT_REFERENCES)) == 46
 
     mapped_tables = {
         mapper.local_table.name
@@ -163,6 +163,12 @@ def test_catalog_is_the_authoritative_28_table_44_relation_contract():
         if issubclass(mapper.class_, TenantScopedMixin)
     }
     assert mapped_tables == set(TENANT_TABLES)
+    assert {
+        constraint.name
+        for table in mapped_tables
+        for constraint in Base.metadata.tables[table].foreign_key_constraints
+        if len(constraint.columns) == 2
+    } == {f"fk_{child}_{column}_tenant" for child, column, _ in COMPOSITE_TENANT_REFERENCES}
 
     migration_path = (
         Path(__file__).parents[1]
@@ -204,7 +210,11 @@ def test_catalog_is_the_authoritative_28_table_44_relation_contract():
             "recruitment_quality_bindings",
             "recruitment_quality_actions",
         }
-        and relation != ("positions", "deleted_by", "users")
+        and relation not in {
+            ("positions", "deleted_by", "users"),
+            ("interviews", "recording_owner_id", "users"),
+            ("interviews", "final_decision_by", "users"),
+        }
     )
 
 

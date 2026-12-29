@@ -1,5 +1,5 @@
 from sqlalchemy import Column, String, Boolean, DateTime, Text, Enum, JSON, Integer, Float, Index, UniqueConstraint, CheckConstraint, func, text
-from sqlalchemy.dialects.postgresql import UUID, ARRAY
+from sqlalchemy.dialects.postgresql import UUID, ARRAY, JSONB
 import uuid
 from datetime import datetime, timezone
 from app.models.base import Base
@@ -7,6 +7,9 @@ import enum
 from sqlalchemy.orm import relationship, validates
 from app.models.tenant_models import TenantScopedMixin
 from app.models.tenant_constraints import TenantForeignKeyConstraint
+
+
+_JSONB = JSON().with_variant(JSONB(), "postgresql")
 
 
 def _tenant_identity(table_name):
@@ -132,7 +135,7 @@ class Position(TenantScopedMixin, Base):
     headcount = Column(Integer, default=1)
     hiring_manager_id = Column(UUID(as_uuid=True), nullable=True)
     hiring_manager_history = Column(JSON, nullable=False, default=list)
-    deleted_at = Column(DateTime(timezone=True), nullable=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)
     deleted_by = Column(UUID(as_uuid=True), nullable=True)
     delete_reason = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -404,10 +407,10 @@ class Interview(TenantScopedMixin, Base):
     recording_state = Column(String, nullable=False, default="idle")
     recording_reservation_expires_at = Column(DateTime(timezone=True), nullable=True)
     recording_heartbeat_at = Column(DateTime(timezone=True), nullable=True)
-    recording_chunks = Column(JSON, nullable=False, default=list)
+    recording_chunks = Column(_JSONB, nullable=False, default=list)
     recording_delete_after = Column(DateTime(timezone=True), nullable=True)
     ai_analysis_status = Column(String, nullable=False, default="pending")
-    ai_analysis = Column(JSON, nullable=True)
+    ai_analysis = Column(_JSONB, nullable=True)
     ai_analysis_error = Column(Text, nullable=True)
     ai_analysis_version = Column(Integer, nullable=False, default=0)
     ai_analysis_started_at = Column(DateTime(timezone=True), nullable=True)
@@ -416,11 +419,11 @@ class Interview(TenantScopedMixin, Base):
     asr_job_status = Column(String, nullable=False, default="pending")
     asr_job_attempts = Column(Integer, nullable=False, default=0)
     asr_job_next_poll_at = Column(DateTime(timezone=True), nullable=True)
-    asr_job_history = Column(JSON, nullable=False, default=list)
+    asr_job_history = Column(_JSONB, nullable=False, default=list)
     asr_job_delete_pending = Column(Boolean, nullable=False, default=False)
     final_decision_by = Column(UUID(as_uuid=True), nullable=True)
     final_decision_at = Column(DateTime(timezone=True), nullable=True)
-    decision_history = Column(JSON, nullable=False, default=list)
+    decision_history = Column(_JSONB, nullable=False, default=list)
     cancel_reason = Column(Text, nullable=True)
     cancelled_at = Column(DateTime(timezone=True), nullable=True)
     notes_revealed_at = Column(DateTime(timezone=True), nullable=True)
@@ -455,9 +458,9 @@ class InterviewPanel(TenantScopedMixin, Base):
     total_score = Column(Integer)
     is_submitted = Column(Boolean, default=False)
     live_notes = Column(Text, nullable=True)
-    note_supplements = Column(JSON, nullable=False, default=list)
+    note_supplements = Column(_JSONB, nullable=False, default=list)
     notes_frozen_at = Column(DateTime(timezone=True), nullable=True)
-    human_scores = Column(JSON, nullable=True)
+    human_scores = Column(_JSONB, nullable=True)
     human_comments = Column(Text, nullable=True)
     human_recommendation = Column(String, nullable=True)
     human_review_submitted_at = Column(DateTime(timezone=True), nullable=True)
@@ -663,7 +666,7 @@ class OfferDecisionAudit(TenantScopedMixin, Base):
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    offer_id = Column(UUID(as_uuid=True), nullable=False)
+    offer_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     actor_id = Column(UUID(as_uuid=True), nullable=False)
     previous_status = Column(String, nullable=False)
     new_status = Column(String, nullable=False)
@@ -811,9 +814,9 @@ class SystemConfig(TenantScopedMixin, Base):
     llm_model = Column(String, default="qwen3.5-plus")
     llm_temperature = Column(Float, default=0.2)
     llm_max_tokens = Column(Integer)
-    asr_provider = Column(String, default="openai_compatible")
+    asr_provider = Column(String, nullable=False, default="openai_compatible")
     asr_base_url = Column(String)
-    asr_model = Column(String, default="paraformer-offline")
+    asr_model = Column(String, nullable=False, default="paraformer-offline")
     asr_api_key = Column(String)
     # 邮件服务配置
     smtp_host = Column(String)

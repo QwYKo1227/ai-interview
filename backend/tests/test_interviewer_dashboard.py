@@ -6,7 +6,7 @@ from app.models.models import (
     InterviewPanel,
     InterviewStatus,
 )
-from app.services.dashboard_service import get_interviewer_dashboard
+from app.services.dashboard_service import get_interviewer_analytics, get_interviewer_dashboard
 
 
 def test_interviewer_dashboard_is_scoped_to_assigned_work(
@@ -122,3 +122,35 @@ def test_pending_feedback_uses_human_review_submission_state(
     db.commit()
     result = get_interviewer_dashboard(db, test_interviewer, now=now)
     assert result["metrics"]["pending_feedback"] == 0
+
+
+def test_interviewer_analytics_deduplicates_panel_and_scopes_positions(
+    db, test_interviewer, test_user, test_position, test_resume
+):
+    test_position.hiring_manager_id = test_user.id
+    interview = Interview(
+        tenant_id=test_resume.tenant_id,
+        resume_id=test_resume.id,
+        position_id=test_position.id,
+        interviewer_id=test_interviewer.id,
+        interview_time=datetime.now(timezone.utc),
+        status=InterviewStatus.COMPLETED,
+        total_score=85,
+    )
+    db.add(interview)
+    db.flush()
+    db.add(InterviewPanel(
+        tenant_id=test_resume.tenant_id,
+        interview_id=interview.id,
+        interviewer_id=test_interviewer.id,
+        is_submitted=True,
+    ))
+    db.flush()
+
+    report = get_interviewer_analytics(db, test_user)
+    row = next(r for r in report["interviewers"] if r["id"] == str(test_interviewer.id))
+    assert row["total_interviews"] == row["completed_interviews"] == 1
+    assert row["avg_score"] == 85
+    test_position.hiring_manager_id = None
+    db.flush()
+    assert get_interviewer_analytics(db, test_user)["summary"]["total_interviews"] == 0

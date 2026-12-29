@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.models.models import (
     Interview,
@@ -246,12 +246,21 @@ def _is_reopen_event(event: PositionEvent) -> bool:
         event.new_value or "").lower() in {"open", "published"}
 
 
+def reopen_events_by_position(db: Session, ids: list[UUID]) -> dict[UUID, list[PositionEvent]]:
+    grouped = {position_id: [] for position_id in ids}
+    if ids:
+        events = db.query(PositionEvent).filter(
+            PositionEvent.position_id.in_(ids),
+            PositionEvent.event_type.in_([PositionEventType.STATUS_CHANGED, PositionEventType.RESTORED]),
+        ).order_by(PositionEvent.occurred_at, PositionEvent.id)
+        for event in events:
+            if _is_reopen_event(event) and _starts_new_recruitment_cycle(event):
+                grouped[event.position_id].append(event)
+    return grouped
+
+
 def position_reopen_events(db: Session, position: Position) -> list[PositionEvent]:
-    return [event for event in db.query(PositionEvent).filter(
-        PositionEvent.position_id == position.id,
-        PositionEvent.event_type.in_([PositionEventType.STATUS_CHANGED, PositionEventType.RESTORED]),
-    ).order_by(PositionEvent.occurred_at, PositionEvent.id).all()
-        if _is_reopen_event(event) and _starts_new_recruitment_cycle(event)]
+    return reopen_events_by_position(db, [position.id])[position.id]
 
 
 def sync_position_slots(
@@ -260,6 +269,7 @@ def sync_position_slots(
     *,
     assigned_at: Optional[datetime] = None,
     add_only: bool = False,
+    reopen_events: Optional[list[PositionEvent]] = None,
 ) -> list[RecruitmentHcSlot]:
     slots = (
         db.query(RecruitmentHcSlot)
@@ -268,7 +278,8 @@ def sync_position_slots(
         .all()
     )
     next_slot_number = max((slot.slot_number for slot in slots), default=0) + 1
-    reopen_events = position_reopen_events(db, position)
+    if reopen_events is None:
+        reopen_events = position_reopen_events(db, position)
     cycle_start = _aware(reopen_events[-1].occurred_at) if reopen_events else None
     slots = [slot for slot in slots if cycle_start is None or _aware(slot.assigned_at) >= cycle_start]
     active = [
@@ -406,7 +417,7 @@ def _result_stage(db: Session, resume: Resume) -> tuple[str, datetime]:
         ResumeStatus.PENDING_NEXT_INTERVIEW,
     }
     interview = (
-        db.query(Interview)
+        db.query(Interview.interview_category, Interview.ended_at, Interview.created_at)
         .filter(Interview.resume_id == resume.id, Interview.status == InterviewStatus.COMPLETED)
         .order_by(Interview.ended_at.desc(), Interview.created_at.desc())
         .first()
@@ -433,7 +444,10 @@ def _candidate_allocations(db: Session, positions: Iterable[Position], result_co
     position_ids = [position.id for position in positions]
     if not position_ids:
         return {}
-    resumes = db.query(Resume).filter(Resume.position_id.in_(position_ids)).all()
+    resumes = db.query(Resume).options(load_only(
+        Resume.id, Resume.tenant_id, Resume.position_id, Resume.status, Resume.email,
+        Resume.candidate_name, Resume.created_at,
+    )).filter(Resume.position_id.in_(position_ids)).all()
     departed_resume_ids = {
         resume_id for (resume_id,) in db.query(Offer.resume_id).filter(
             Offer.position_id.in_(position_ids),
@@ -589,7 +603,7 @@ def _historical_result_stage(
     if stage == "open":
         completed_at = func.coalesce(Interview.ended_at, Interview.created_at)
         interview = (
-            db.query(Interview)
+            db.query(Interview.interview_category, Interview.ended_at, Interview.created_at)
             .filter(
                 Interview.resume_id == resume.id,
                 Interview.status == InterviewStatus.COMPLETED,
@@ -626,7 +640,10 @@ def _candidate_allocations_at(
     }
     candidates = []
     rejected_resume_ids = set()
-    for resume in db.query(Resume).filter(Resume.position_id.in_(position_ids)).all():
+    for resume in db.query(Resume).options(load_only(
+        Resume.id, Resume.tenant_id, Resume.position_id, Resume.status, Resume.email,
+        Resume.candidate_name, Resume.created_at,
+    )).filter(Resume.position_id.in_(position_ids)).all():
         if resume.id in departed_resume_ids:
             continue
         result = _historical_result_stage(db, resume, cutoff)
@@ -1289,10 +1306,11 @@ def calculate_overview(db: Session, period: str, *, user: Optional[User] = None,
         return _with_position_cycle_statuses(db, settled)
 
     positions = db.query(Position).filter(Position.deleted_at.is_(None)).all()
+    cycles = reopen_events_by_position(db, [position.id for position in positions])
     for position in positions:
         # Legacy reopens can leave more HC records than today's headcount.
         # Scoring may fill gaps, but only a headcount edit should remove slots.
-        sync_position_slots(db, position, assigned_at=now, add_only=True)
+        sync_position_slots(db, position, assigned_at=now, add_only=True, reopen_events=cycles[position.id])
     db.flush()
     allocations = _candidate_allocations(db, positions, config.result_coefficients)
     person_positions = defaultdict(list)
@@ -1301,7 +1319,7 @@ def calculate_overview(db: Session, period: str, *, user: Optional[User] = None,
         category = getattr(position.category, "value", position.category)
         if category not in config.target_days:
             continue
-        reopens = position_reopen_events(db, position)
+        reopens = cycles[position.id]
         starts = [None, *[_aware(event.occurred_at) for event in reopens]]
         for index, cycle_start in enumerate(starts):
             cycle_end = starts[index + 1] - timedelta(microseconds=1) if index + 1 < len(starts) else cutoff

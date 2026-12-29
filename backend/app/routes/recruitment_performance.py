@@ -15,9 +15,10 @@ from app.schemas.recruitment_performance import (
     PerformanceLeaderboard,
     PerformanceOverview,
     PerformancePeriodOptions,
+    PerformanceReport,
     SettlementRequest,
 )
-from app.services.recruitment_leaderboard_service import calculate_leaderboard
+from app.services.recruitment_leaderboard_service import calculate_leaderboard, leaderboard_from_overview
 from app.services.recruitment_performance_service import (
     available_periods,
     calculate_overview,
@@ -37,6 +38,21 @@ def periods(
     current_user: User = Depends(check_roles([UserRole.ADMIN, UserRole.HR])),
 ):
     return available_periods(db)
+
+
+@router.get("/report", response_model=PerformanceReport)
+def report(
+    period: str = Query(default_factory=current_period),
+    db: Session = Depends(get_tenant_db),
+    current_user: User = Depends(check_roles([UserRole.ADMIN, UserRole.HR])),
+):
+    overview = calculate_overview(db, period)
+    ranking = leaderboard_from_overview(db, overview, current_user=current_user)
+    if current_user.role != UserRole.ADMIN:
+        overview = overview.model_copy(update={
+            "people": [person for person in overview.people if person.user_id == current_user.id],
+        })
+    return PerformanceReport(overview=overview, leaderboard=ranking)
 
 
 @router.get("/overview", response_model=PerformanceOverview)

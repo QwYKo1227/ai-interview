@@ -59,8 +59,8 @@ const mockRequests = (responseOverview = overview, responseLeaderboard = leaderb
     if (url === '/recruitment-performance/periods') {
       return Promise.resolve({ periods: ['2026-Q2', '2026-Q3'], default_period: '2026-Q3' });
     }
-    if (url.startsWith('/recruitment-performance/leaderboard?')) {
-      return Promise.resolve(responseLeaderboard);
+    if (url.startsWith('/recruitment-performance/report?')) {
+      return Promise.resolve({ overview: responseOverview, leaderboard: responseLeaderboard });
     }
     return Promise.resolve(responseOverview);
   });
@@ -166,8 +166,7 @@ describe('RecruitmentPerformance', () => {
     expect(screen.getByText(/在职 1／累计入职 2／离职 1/)).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: /规则设置/ })).not.toBeInTheDocument();
     await waitFor(() => expect(request.get).toHaveBeenCalledWith('/recruitment-performance/periods'));
-    await waitFor(() => expect(request.get).toHaveBeenCalledWith(expect.stringContaining('/recruitment-performance/me?period=')));
-    await waitFor(() => expect(request.get).toHaveBeenCalledWith(expect.stringContaining('/recruitment-performance/leaderboard?period=')));
+    await waitFor(() => expect(request.get).toHaveBeenCalledWith(expect.stringContaining('/recruitment-performance/report?period=')));
   });
 
   it('shows a podium and the remaining minimal leaderboard in the hero', async () => {

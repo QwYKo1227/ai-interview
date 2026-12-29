@@ -24,6 +24,7 @@ const { Header, Sider, Content } = Layout;
 const AppLayout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const activePath = location.pathname === '/' ? '/dashboard' : location.pathname;
   const { logout, user, companyName } = useAuth();
   const screens = Grid.useBreakpoint();
   const isLaptop = !screens.xxl;
@@ -35,17 +36,32 @@ const AppLayout: React.FC = () => {
   const [pendingInterviewReviewCount, setPendingInterviewReviewCount] = useState(0);
   const [qualityIssueCount, setQualityIssueCount] = useState(0);
 
+  const lastQualityRefresh = React.useRef<{ user: typeof user; time: number } | null>(null);
   useEffect(() => {
     if (!user) return;
     let active = true;
+    const updateCount = (count: number) => {
+      if (!active) return;
+      lastQualityRefresh.current = { user, time: Date.now() };
+      setQualityIssueCount(count);
+    };
     const refresh = () => request.get('/recruitment-quality/summary')
       .then((data: { attention_count?: number }) => {
-        if (active) setQualityIssueCount(data.attention_count || 0);
+        updateCount(data.attention_count || 0);
       }).catch(() => { if (active) setQualityIssueCount(0); });
-    void refresh();
+    const onReport = (event: Event) => updateCount((event as CustomEvent<number>).detail);
+    const last = lastQualityRefresh.current;
+    if (activePath !== '/recruitment-quality' && (!last || last.user !== user || Date.now() - last.time > 30000)) {
+      void refresh();
+    }
+    window.addEventListener('recruitment-quality-count', onReport);
     window.addEventListener('recruitment-quality-updated', refresh);
-    return () => { active = false; window.removeEventListener('recruitment-quality-updated', refresh); };
-  }, [user, location.pathname]);
+    return () => {
+      active = false;
+      window.removeEventListener('recruitment-quality-count', onReport);
+      window.removeEventListener('recruitment-quality-updated', refresh);
+    };
+  }, [user, activePath]);
 
   useEffect(() => {
     if (!user || !['admin', 'hr'].includes(role)) {
@@ -60,7 +76,7 @@ const AppLayout: React.FC = () => {
     loadPendingCount();
     window.addEventListener('offer-pending-updated', loadPendingCount);
     return () => window.removeEventListener('offer-pending-updated', loadPendingCount);
-  }, [user, role, location.pathname]);
+  }, [user, role, activePath]);
 
   useEffect(() => {
     if (!user) {
@@ -75,7 +91,7 @@ const AppLayout: React.FC = () => {
     loadPendingInterviewReviewCount();
     window.addEventListener('interview-pending-reviews-updated', loadPendingInterviewReviewCount);
     return () => window.removeEventListener('interview-pending-reviews-updated', loadPendingInterviewReviewCount);
-  }, [user, location.pathname]);
+  }, [user, activePath]);
 
   useEffect(() => {
     const canReview = role === 'admin' || role === 'interviewer';
@@ -108,7 +124,7 @@ const AppLayout: React.FC = () => {
     loadPendingCounts();
     window.addEventListener('resume-pending-counts-updated', loadPendingCounts);
     return () => window.removeEventListener('resume-pending-counts-updated', loadPendingCounts);
-  }, [user, role, location.pathname]);
+  }, [user, role, activePath]);
 
   const badgeIcon = (icon: React.ReactNode, count: number) => (
     isLaptop

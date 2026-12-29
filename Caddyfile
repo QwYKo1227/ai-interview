@@ -1,5 +1,5 @@
 {$APP_DOMAINS:interview.careray.com} {
-	tls internal
+	tls /etc/company-tls/fullchain.pem /etc/company-tls/interview.key
 	header Permissions-Policy "microphone=(self)"
 
 	# Realtime tokens travel in the WebSocket query string. Keep this route at

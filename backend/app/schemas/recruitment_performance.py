@@ -163,6 +163,11 @@ class PerformanceLeaderboard(BaseModel):
     entries: List[PerformanceLeaderboardEntry]
 
 
+class PerformanceReport(BaseModel):
+    overview: PerformanceOverview
+    leaderboard: PerformanceLeaderboard
+
+
 class PerformancePeriodOptions(BaseModel):
     periods: List[str]
     default_period: str

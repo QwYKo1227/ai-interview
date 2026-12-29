@@ -57,6 +57,12 @@ def calculate_leaderboard(
     current_user: User,
 ) -> PerformanceLeaderboard:
     overview = calculate_overview(db, period)
+    return leaderboard_from_overview(db, overview, current_user=current_user)
+
+
+def leaderboard_from_overview(
+    db: Session, overview: PerformanceOverview, *, current_user: User,
+) -> PerformanceLeaderboard:
     overview_user_ids = [person.user_id for person in overview.people]
     eligible_user_ids = {
         user_id

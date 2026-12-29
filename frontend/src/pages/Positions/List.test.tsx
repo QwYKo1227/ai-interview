@@ -13,6 +13,7 @@ vi.mock('../../utils/request', () => ({
 
 vi.mock('../../components/JDGeneratorModal', () => ({ default: () => null }))
 const authState = vi.hoisted(() => ({
+  tenant: { code: 'sample' },
   user: { id: 'admin-1', role: 'admin' as 'admin' | 'hr' },
 }))
 vi.mock('../../contexts/AuthContext', () => ({
@@ -96,6 +97,22 @@ describe('PositionsList responsive table', () => {
     await waitFor(() => expect(request.post).toHaveBeenCalledWith('/positions/batch-status', {
       position_ids: [position.id], status: 'published', reason: '恢复招聘', reopen_mode: mode,
     }))
+  })
+
+  it('copies a company-scoped public link on shared hosts', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('isSecureContext', true)
+    try {
+      vi.mocked(request.get).mockImplementation(async (url: string) =>
+        url === '/positions' ? [{ ...position, status: 'published' }] : [])
+      render(<MemoryRouter><PositionsList /></MemoryRouter>)
+      await user.click(await screen.findByRole('button', { name: /copy/i }))
+      expect(await navigator.clipboard.readText()).toBe(
+        `${window.location.origin}/public/sample/jobs/${position.id}`,
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('contains horizontal overflow and fixes the action column to the right', async () => {

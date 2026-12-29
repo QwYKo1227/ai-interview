@@ -42,6 +42,11 @@ def test_hr_can_view_minimal_leaderboard(client, db, auth_headers, test_user, te
     )
 
     assert response.status_code == 200
+    combined = client.get("/api/recruitment-performance/report?period=2026-Q3", headers=auth_headers)
+    assert combined.json()["overview"] == client.get(
+        "/api/recruitment-performance/me?period=2026-Q3", headers=auth_headers,
+    ).json()
+    assert combined.json()["leaderboard"] == response.json()
     assert response.json()["entries"] == [
         {
             "rank": 1,
@@ -65,6 +70,9 @@ def test_deleted_hr_leaves_ranking_but_keeps_history(
     overview = "/api/recruitment-performance/overview?period=2026-Q3"
     ranking = "/api/recruitment-performance/leaderboard?period=2026-Q3"
     snapshot = client.get(overview, headers=admin_auth_headers).json()
+    combined = client.get("/api/recruitment-performance/report?period=2026-Q3", headers=admin_auth_headers)
+    assert combined.json()["overview"] == snapshot
+    assert combined.json()["leaderboard"] == client.get(ranking, headers=admin_auth_headers).json()
     if settled:
         snapshot.update(status="settled", settlement_version=1)
         db.add(RecruitmentSettlement(
@@ -124,3 +132,20 @@ def test_leaderboard_uses_confirmed_tie_breakers_and_excludes_invalid_people():
         (4, "周明", 1.1),
     ]
     assert [entry.rank for entry in result.entries if entry.is_current_user] == [3]
+
+
+def test_report_keeps_other_owners_details_private(
+    client, db, test_admin, test_position, auth_headers, admin_auth_headers, interviewer_auth_headers,
+):
+    test_position.hiring_manager_id = test_admin.id
+    test_position.created_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    sync_position_slots(db, test_position, assigned_at=test_position.created_at)
+    db.commit()
+    path = "/api/recruitment-performance/report?period=2026-Q3"
+    admin = client.get(path, headers=admin_auth_headers).json()
+    assert str(test_admin.id) in {person["user_id"] for person in admin["overview"]["people"]}
+    hr = client.get(path, headers=auth_headers).json()
+    assert hr["overview"]["people"] == []
+    assert test_admin.email not in str(hr)
+    assert str(test_position.id) not in str(hr)
+    assert client.get(path, headers=interviewer_auth_headers).status_code == 403

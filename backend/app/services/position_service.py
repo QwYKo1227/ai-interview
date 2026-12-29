@@ -1,3 +1,4 @@
+from collections import Counter, defaultdict
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from app.models.models import (
@@ -31,7 +32,7 @@ from app.services.recruitment_performance_service import (
     build_handoff_credit_metadata,
     sync_position_slots,
     start_position_recruitment_cycle,
-    position_reopen_events,
+    reopen_events_by_position,
 )
 from app.services.recruitment_access import can_manage_position, is_admin
 
@@ -180,20 +181,19 @@ def get_positions_with_stats(
         query = query.limit(limit)
     positions = query.all()
     
+    stats_by_id = _position_stats_by_id(db, [pos.id for pos in positions])
+    user_ids = {uid for pos in positions for uid in (pos.hiring_manager_id, pos.deleted_by) if uid}
+    owners = {
+        row.id: row for row in db.query(User.id, User.full_name, User.email).filter(User.id.in_(user_ids))
+    } if user_ids else {}
     result = []
     for pos in positions:
-        stats = get_position_stats(db, pos.id)
-        hiring_manager_name = None
-        deleted_by_name = None
-        if pos.hiring_manager_id:
-            user = db.query(User).filter(User.id == pos.hiring_manager_id).first()
-            if user:
-                hiring_manager_name = user.full_name
-        if pos.deleted_by:
-            deleted_user = db.query(User).filter(User.id == pos.deleted_by).first()
-            if deleted_user:
-                deleted_by_name = deleted_user.full_name or deleted_user.email
-        
+        stats = stats_by_id[pos.id]
+        manager = owners.get(pos.hiring_manager_id)
+        deleted_user = owners.get(pos.deleted_by)
+        hiring_manager_name = manager.full_name if manager else None
+        deleted_by_name = (deleted_user.full_name or deleted_user.email) if deleted_user else None
+
         pos_dict = {
             **{c.name: getattr(pos, c.name) for c in pos.__table__.columns},
             'stats': stats.model_dump(),
@@ -254,41 +254,41 @@ def get_position_events(db: Session, position_id: UUID) -> List[PositionEventRes
         )
     return result
 
-def get_position_stats(db: Session, position_id: UUID) -> PositionStats:
-    resumes = db.query(Resume).filter(Resume.position_id == position_id).all()
-
-    bucket_counts = {
-        bucket: sum(resume.status in statuses for resume in resumes)
-        for bucket, statuses in POSITION_PROGRESS_STATUS_GROUPS.items()
+def _position_stats_by_id(db: Session, ids: list[UUID]) -> dict[UUID, PositionStats]:
+    if not ids:
+        return {}
+    statuses = defaultdict(Counter)
+    for pid, status, count in db.query(Resume.position_id, Resume.status, func.count()).filter(
+        Resume.position_id.in_(ids),
+    ).group_by(Resume.position_id, Resume.status):
+        statuses[pid][status] = count
+    onboarded = dict(db.query(Offer.position_id, func.count(func.distinct(Offer.resume_id))).filter(
+        Offer.position_id.in_(ids), Offer.actual_onboarded_at.isnot(None),
+    ).group_by(Offer.position_id).all())
+    cycles = reopen_events_by_position(db, ids)
+    occupied = Counter()
+    for pid, assigned_at in db.query(RecruitmentHcSlot.position_id, RecruitmentHcSlot.assigned_at).filter(
+        RecruitmentHcSlot.position_id.in_(ids),
+        RecruitmentHcSlot.status.in_(["completed", "departed_retained"]),
+    ):
+        if not cycles[pid] or assigned_at >= cycles[pid][-1].occurred_at:
+            occupied[pid] += 1
+    return {
+        pid: PositionStats(
+            total_resumes=sum(statuses[pid].values()),
+            current_employed=statuses[pid][ResumeStatus.COMPLETED],
+            cumulative_onboarded=onboarded.get(pid, 0),
+            occupied_headcount=occupied[pid],
+            **{bucket: sum(statuses[pid][status] for status in group)
+               for bucket, group in POSITION_PROGRESS_STATUS_GROUPS.items()},
+        )
+        for pid in ids
     }
-    cumulative_onboarded = (
-        db.query(func.count(func.distinct(Offer.resume_id)))
-        .filter(
-            Offer.position_id == position_id,
-            Offer.actual_onboarded_at.isnot(None),
-        )
-        .scalar()
-        or 0
-    )
-    position = db.get(Position, position_id)
-    reopen_events = position_reopen_events(db, position) if position is not None else []
-    occupied_query = (
-        db.query(RecruitmentHcSlot)
-        .filter(
-            RecruitmentHcSlot.position_id == position_id,
-            RecruitmentHcSlot.status.in_(["completed", "departed_retained"]),
-        )
-    )
-    if reopen_events:
-        occupied_query = occupied_query.filter(RecruitmentHcSlot.assigned_at >= reopen_events[-1].occurred_at)
-    occupied_headcount = occupied_query.count()
-    return PositionStats(
-        total_resumes=len(resumes),
-        current_employed=sum(resume.status == ResumeStatus.COMPLETED for resume in resumes),
-        cumulative_onboarded=cumulative_onboarded,
-        occupied_headcount=occupied_headcount,
-        **bucket_counts,
-    )
+
+
+def get_position_stats(db: Session, position_id: UUID) -> PositionStats:
+    return _position_stats_by_id(db, [position_id])[position_id]
+
 
 def get_linked_question_banks(db: Session, position_id: UUID) -> List[QuestionBankBrief]:
     banks = db.query(QuestionBank).filter(QuestionBank.position_id == position_id).all()

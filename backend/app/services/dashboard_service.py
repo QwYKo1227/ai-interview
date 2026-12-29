@@ -1,3 +1,4 @@
+from collections import defaultdict
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, desc, and_, or_
 from app.models.models import (
@@ -406,8 +407,13 @@ def get_position_analytics(db: Session, current_user: User | None = None) -> Dic
     total_all_resumes = 0
     total_all_hired = 0
     
+    by_position = defaultdict(list)
+    for row in db.query(
+        Resume.position_id, Resume.status, Resume.match_score, Resume.parsed_at, Resume.created_at,
+    ).filter(Resume.position_id.in_([position.id for position in positions])):
+        by_position[row.position_id].append(row)
     for position in positions:
-        resumes = db.query(Resume).filter(Resume.position_id == position.id).all()
+        resumes = by_position[position.id]
         total_resumes = len(resumes)
         total_all_resumes += total_resumes
         
@@ -505,23 +511,23 @@ def get_interviewer_analytics(db: Session, current_user: User | None = None) -> 
     total_all_interviews = 0
     total_all_completed = 0
     
+    # Share the same visibility filter for lead and panel assignments.
+    rows = _interview_query(
+        db, current_user, Interview.id, Interview.interviewer_id,
+        Interview.status, Interview.total_score,
+    ).all()
+    interviews = {row.id: row for row in rows}
+    assignments = defaultdict(set)
+    for row in rows:
+        assignments[row.interviewer_id].add(row.id)
+    panels = _interview_query(
+        db, current_user, Interview.id, InterviewPanel.interviewer_id,
+    ).join(InterviewPanel, InterviewPanel.interview_id == Interview.id)
+    for interview_id, interviewer_id in panels:
+        assignments[interviewer_id].add(interview_id)
+
     for interviewer in interviewers:
-        as_main = _interview_query(db, current_user).filter(Interview.interviewer_id == interviewer.id).all()
-        panel_query = db.query(InterviewPanel).join(
-            Interview, InterviewPanel.interview_id == Interview.id
-        )
-        if current_user is not None and not is_admin(current_user):
-            panel_query = panel_query.join(Position, Interview.position_id == Position.id).filter(
-                Position.hiring_manager_id == current_user.id
-            )
-        as_panel = panel_query.filter(InterviewPanel.interviewer_id == interviewer.id).all()
-        
-        interview_ids = set()
-        for i in as_main:
-            interview_ids.add(i.id)
-        for p in as_panel:
-            interview_ids.add(p.interview_id)
-        
+        interview_ids = assignments[interviewer.id]
         total_interviews = len(interview_ids)
         total_all_interviews += total_interviews
         
@@ -530,7 +536,7 @@ def get_interviewer_analytics(db: Session, current_user: User | None = None) -> 
         all_scores = []
         
         for interview_id in interview_ids:
-            interview = _interview_query(db, current_user).filter(Interview.id == interview_id).first()
+            interview = interviews.get(interview_id)
             if interview:
                 if interview.status == InterviewStatus.COMPLETED:
                     completed += 1
@@ -593,44 +599,46 @@ def get_timeline_analytics(db: Session, current_user: User | None = None, days: 
     total_hires = 0
     total_departures = 0
     
+    # Preserve the original rolling 24-hour windows, including the last day.
+    until = end_date + timedelta(days=1)
+    buckets = defaultdict(lambda: defaultdict(int))
+
+    def bucket(timestamp):
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        return buckets[(timestamp - start_date).days]
+
+    offered = {
+        ResumeStatus.OFFER_PENDING, ResumeStatus.OFFER_ACCEPTED, ResumeStatus.OFFER_REJECTED,
+        ResumeStatus.ONBOARDING, ResumeStatus.COMPLETED, ResumeStatus.DEPARTED,
+    }
+    for created, status in _resume_query(db, current_user, Resume.created_at, Resume.status).filter(
+        Resume.created_at >= start_date, Resume.created_at < until,
+    ):
+        counts = bucket(created)
+        counts["resumes"] += 1
+        counts["offers"] += int(status in offered)
+    for created, status in _interview_query(db, current_user, Interview.created_at, Interview.status).filter(
+        Interview.created_at >= start_date, Interview.created_at < until,
+    ):
+        counts = bucket(created)
+        counts["scheduled"] += 1
+        counts["completed"] += int(status == InterviewStatus.COMPLETED)
+    for field, key in [(Offer.actual_onboarded_at, "hires"), (Offer.departed_at, "departures")]:
+        for (timestamp,) in _offer_query(db, current_user, field).filter(field >= start_date, field < until):
+            bucket(timestamp)[key] += 1
+
     while current <= end_date:
         date_str = current.strftime("%Y-%m-%d")
         next_day = current + timedelta(days=1)
-        
-        resumes_count = _resume_query(db, current_user).filter(
-            Resume.created_at >= current,
-            Resume.created_at < next_day
-        ).count()
-        
-        interviews_scheduled = _interview_query(db, current_user).filter(
-            Interview.created_at >= current,
-            Interview.created_at < next_day
-        ).count()
-        
-        interviews_completed = _interview_query(db, current_user).filter(
-            Interview.status == InterviewStatus.COMPLETED,
-            Interview.created_at >= current,
-            Interview.created_at < next_day
-        ).count()
-        
-        offers_sent = _resume_query(db, current_user).filter(
-            Resume.status.in_([ResumeStatus.OFFER_PENDING, ResumeStatus.OFFER_ACCEPTED,
-                              ResumeStatus.OFFER_REJECTED, ResumeStatus.ONBOARDING, ResumeStatus.COMPLETED,
-                              ResumeStatus.DEPARTED]),
-            Resume.created_at >= current,
-            Resume.created_at < next_day
-        ).count()
-        
-        hires = _offer_query(db, current_user).filter(
-            Offer.actual_onboarded_at >= current,
-            Offer.actual_onboarded_at < next_day,
-        ).count()
+        counts = buckets[(current - start_date).days]
+        resumes_count = counts["resumes"]
+        interviews_scheduled = counts["scheduled"]
+        interviews_completed = counts["completed"]
+        offers_sent = counts["offers"]
+        hires = counts["hires"]
+        departures = counts["departures"]
 
-        departures = _offer_query(db, current_user).filter(
-            Offer.departed_at >= current,
-            Offer.departed_at < next_day,
-        ).count()
-        
         timeline_data.append({
             "date": date_str,
             "resumes_received": resumes_count,

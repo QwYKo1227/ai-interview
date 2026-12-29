@@ -256,18 +256,26 @@ const OffersList: React.FC = () => {
     }
   };
 
-  const fetchPassedResumes = async () => {
-    try {
-      const response = await request.get('/resumes');
-      const eligibleStatuses = ['interview_passed', 'offer_pending', 'completed'];
-      const eligibleResumes = (response || []).filter((r: any) => 
-        eligibleStatuses.includes(r.status)
-      );
-      setResumes(eligibleResumes);
-    } catch (error) {
-      console.error('Failed to fetch resumes:', error);
-    }
-  };
+  const [loadingCandidates, setLoadingCandidates] = useState(false);
+  useEffect(() => {
+    if (!canManageOffer || !createModalVisible) return;
+    let active = true;
+    setLoadingCandidates(true);
+    const fetchPassedResumes = async () => {
+      try {
+        const response = await request.get('/resumes');
+        const eligibleStatuses = ['interview_passed', 'offer_pending', 'completed'];
+        const eligibleResumes = (response || []).filter((r: any) =>
+          eligibleStatuses.includes(r.status)
+        );
+        if (active) setResumes(eligibleResumes);
+      } catch {
+        if (active) message.error('加载候选人失败，请重新打开新建窗口');
+      }
+    };
+    void fetchPassedResumes().finally(() => { if (active) setLoadingCandidates(false); });
+    return () => { active = false; };
+  }, [canManageOffer, createModalVisible]);
 
   const fetchTemplates = async (positionId?: string) => {
     try {
@@ -304,7 +312,6 @@ const OffersList: React.FC = () => {
     fetchStats();
     if (canManageOffer) {
       fetchPositions();
-      fetchPassedResumes();
     }
   }, [fetchOffers, canManageOffer]);
 
@@ -834,6 +841,8 @@ const OffersList: React.FC = () => {
           </Space>
           {canManageOffer && <Button type="primary" icon={<PlusOutlined />} onClick={() => {
             createForm.resetFields();
+            setResumes([]);
+            setSelectedResume(null);
             setCreateModalVisible(true);
           }}>新建Offer</Button>}
         </div>
@@ -872,7 +881,8 @@ const OffersList: React.FC = () => {
             <Col span={24}>
               <Form.Item name="resume_id" label="选择候选人（通过面试）" rules={[{ required: true }]}>
                 <Select 
-                  placeholder="选择通过面试的候选人" 
+                  loading={loadingCandidates}
+                  placeholder="选择通过面试的候选人"
                   showSearch
                   optionFilterProp="children"
                   onChange={async (value) => {

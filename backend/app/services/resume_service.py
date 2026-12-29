@@ -1,4 +1,4 @@
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload, selectinload
 from app.models.models import (
     Resume, Position, Interview, InterviewPanel, DepartmentReview, User, Offer, CodingTest,
     ResumeStatus, ScreeningResult, RejectReasonCategory, ReviewRecommendation, PositionStatus,
@@ -711,7 +711,10 @@ def get_resumes(
     current_user: User | None = None,
 ):
     query = scope_resume_query(
-        db.query(Resume).options(joinedload(Resume.position)), current_user,
+        db.query(Resume).options(
+            defer(Resume.raw_text), defer(Resume.resume_markdown),
+            selectinload(Resume.position), selectinload(Resume.department_reviews),
+        ), current_user,
     )
 
     if candidate_name:

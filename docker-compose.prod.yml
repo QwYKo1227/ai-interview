@@ -132,6 +132,8 @@ services:
       - "443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /home/hr/.config/ai-interview-tls/live/fullchain.pem:/etc/company-tls/fullchain.pem:ro
+      - /home/hr/.config/ai-interview-tls/interview.key:/etc/company-tls/interview.key:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

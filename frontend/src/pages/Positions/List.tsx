@@ -130,7 +130,7 @@ const displayEventValue = (event: PositionEvent, side: 'old' | 'new') => {
 };
 
 const PositionsList: React.FC = () => {
-  const { user } = useAuth();
+  const { user, tenant } = useAuth();
   const isAdmin = user?.role === 'admin';
   const { page, pageSize, searchParams, setPagination, setQuery } = useListPageState();
   useListScrollRestoration();
@@ -366,7 +366,8 @@ const PositionsList: React.FC = () => {
   };
 
   const handleCopyLink = (id: string) => {
-    const url = `${window.location.origin}/public/jobs/${id}`;
+    const company = tenant?.code ? `/${encodeURIComponent(tenant.code)}` : '';
+    const url = `${window.location.origin}/public${company}/jobs/${id}`;
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(url).then(() => {
         message.success('岗位链接已复制');

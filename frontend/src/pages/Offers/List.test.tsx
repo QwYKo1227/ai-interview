@@ -122,8 +122,9 @@ describe('OffersList editing', () => {
     });
 
     render(<OffersList />);
-    await waitFor(() => expect(request.get).toHaveBeenCalledWith('/resumes'));
+    expect(request.get).not.toHaveBeenCalledWith('/resumes');
     fireEvent.click(screen.getByRole('button', { name: /新建Offer/ }));
+    await waitFor(() => expect(request.get).toHaveBeenCalledWith('/resumes'));
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择候选人（通过面试）' }));
     fireEvent.click(await screen.findByText(/完整列表候选人 - 未知岗位/));
     expect(screen.getByRole('textbox', { name: '候选人姓名' })).toHaveValue('完整列表候选人');

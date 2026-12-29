@@ -531,13 +531,9 @@ const RecruitmentPerformance: React.FC = () => {
     if (!period) return;
     setLoading(true);
     try {
-      const endpoint = admin ? 'overview' : 'me';
-      const [overviewData, leaderboardData] = await Promise.all([
-        request.get(`/recruitment-performance/${endpoint}?period=${period}`),
-        request.get(`/recruitment-performance/leaderboard?period=${period}`),
-      ]);
-      setOverview(overviewData);
-      setLeaderboard(leaderboardData);
+      const report = await request.get(`/recruitment-performance/report?period=${period}`);
+      setOverview(report.overview);
+      setLeaderboard(report.leaderboard);
     } catch { message.error('获取招聘绩效失败'); }
     finally { setLoading(false); }
   };

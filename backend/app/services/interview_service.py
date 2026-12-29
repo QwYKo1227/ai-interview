@@ -1,7 +1,7 @@
 from uuid import UUID
 from datetime import datetime, timedelta, timezone
 from typing import List
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
 from app.models.models import Interview, Resume, Position, InterviewStatus, InterviewResult, QuestionBank, ResumeStatus, ScreeningResult, InterviewPanel, User, UserRole
 from app.schemas.interview import InterviewCreate, InterviewUpdate, InterviewScore, InterviewScheduleUpdate
 from fastapi import BackgroundTasks
@@ -648,6 +648,20 @@ def _matches_date_range(interview: Interview, range_start: datetime | None, rang
     )
 
 
+def _interview_list_query(db: Session):
+    # Keep full recordings on the detail endpoint and avoid repeating the
+    # interview payload for each panel member.
+    return db.query(Interview).options(
+        defer(Interview.transcripts), defer(Interview.audio_records),
+        defer(Interview.recording_chunks), defer(Interview.asr_job_history),
+        selectinload(Interview.resume).defer(Resume.raw_text).defer(Resume.resume_markdown),
+        selectinload(Interview.resume).selectinload(Resume.department_reviews),
+        selectinload(Interview.resume).joinedload(Resume.position),
+        selectinload(Interview.position),
+        selectinload(Interview.panels).joinedload(InterviewPanel.interviewer_user),
+    )
+
+
 def get_interviews(
     db: Session,
     skip: int = 0,
@@ -657,11 +671,7 @@ def get_interviews(
     range_end: datetime | None = None,
     current_user: User | None = None,
 ):
-    query = db.query(Interview).options(
-        joinedload(Interview.resume),
-        joinedload(Interview.position),
-        joinedload(Interview.panels),
-    )
+    query = _interview_list_query(db)
     if status:
         query = query.filter(Interview.status == status)
     if current_user is not None and current_user.role == UserRole.HR:
@@ -702,11 +712,7 @@ def get_interviews_for_interviewer(
     """
     # Fetch all interviews (or a larger subset) and filter
     # Optimization: Filter by status if needed, but here we want all.
-    all_interviews = db.query(Interview).options(
-        joinedload(Interview.resume),
-        joinedload(Interview.position),
-        joinedload(Interview.panels),
-    ).order_by(Interview.interview_time.desc()).all()
+    all_interviews = _interview_list_query(db).order_by(Interview.interview_time.desc()).all()
     
     filtered = []
     str_id = str(interviewer_id)
@@ -721,7 +727,11 @@ def get_interviews_for_interviewer(
 
 def get_visible_interviewer_options(db: Session, current_user: User) -> List[User]:
     """Return active interviewers that occur in the caller's visible interviews."""
-    query = db.query(Interview).options(joinedload(Interview.panels))
+    query = db.query(Interview).options(
+        load_only(Interview.id, Interview.interviewer_id, Interview.panel_members, Interview.position_id),
+        joinedload(Interview.position).load_only(Position.hiring_manager_id),
+        selectinload(Interview.panels).load_only(InterviewPanel.interviewer_id),
+    )
     interviews = query.all()
     if current_user.role in {UserRole.HR, UserRole.INTERVIEWER}:
         interviews = [

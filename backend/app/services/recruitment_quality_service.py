@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import inspect
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 
 from app.models.models import DepartmentReview, Interview, Offer, OfferDecisionAudit, Position, Resume, ResumeStatusEvent, User
 from app.models.recruitment_quality import QualityAction, QualityBinding, QualityPolicy
@@ -98,13 +98,20 @@ def overview(db, user, *, cohort="all", scope_owner=True, start_date=None, end_d
     positions = {p.id: p for p in position_query.all()}
     bindings = db.query(QualityBinding).filter(QualityBinding.position_id.in_(list(positions)), QualityBinding.resume_id.isnot(None)).all() if positions else []
     ids = {b.resume_id for b in bindings}
-    resumes = {r.id: r for r in db.query(Resume).filter(Resume.id.in_(ids)).all()} if ids else {}
+    resumes = {r.id: r for r in db.query(Resume).options(
+        defer(Resume.raw_text), defer(Resume.resume_markdown), defer(Resume.parsed_data),
+        defer(Resume.other_position_matches), defer(Resume.ai_review),
+    ).filter(Resume.id.in_(ids)).all()} if ids else {}
     actions, interviews, reviews, offers, events = (defaultdict(list) for _ in range(5))
     if bindings:
         for a in db.query(QualityAction).filter(QualityAction.binding_id.in_([b.id for b in bindings])).all():
             actions[a.binding_id].append(a)
     if ids:
-        for row in db.query(Interview).options(selectinload(Interview.panels)).filter(Interview.resume_id.in_(ids)).all():
+        for row in db.query(Interview).options(
+            selectinload(Interview.panels), defer(Interview.questions), defer(Interview.transcripts),
+            defer(Interview.audio_records), defer(Interview.recording_chunks),
+            defer(Interview.ai_analysis), defer(Interview.asr_job_history),
+        ).filter(Interview.resume_id.in_(ids)).all():
             interviews[(row.resume_id, row.position_id)].append(row)
         for row in db.query(DepartmentReview).filter(DepartmentReview.resume_id.in_(ids)).all():
             reviews[row.resume_id].append(row)

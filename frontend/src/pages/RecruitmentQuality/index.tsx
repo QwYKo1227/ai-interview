@@ -74,6 +74,10 @@ export default function RecruitmentQuality() {
         manager ? request.get('/recruitment-quality/config') as Promise<Config> : Promise.resolve(null),
       ]);
       if (version !== sequence.current) return;
+      if (!startDate && !endDate) {
+        const count = data.nodes.filter(node => node.overdue || ['missing', 'waived'].includes(node.status)).length;
+        window.dispatchEvent(new CustomEvent('recruitment-quality-count', { detail: count }));
+      }
       setReport(data);
       setConfig(settings);
     } catch (e) {
